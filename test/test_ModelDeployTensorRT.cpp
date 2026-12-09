@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -131,6 +132,41 @@ TEST(ModelDeployTensorRTTest, PipelineBatch) {
 
   PrintBatchThroughput("Pipeline", kBatchCount, pipeline_ms);
   std::cout << "[Pipeline] " << ok_frames.load() << "/" << kBatchCount << " ok" << std::endl;
+}
+
+TEST(ModelDeployTensorRTTest, InferenceOnLoadGpuSucceeds) {
+  auto model_deploy = GetOrLoadModel();
+  if (!model_deploy) {
+    GTEST_SKIP() << "set LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
+  }
+
+  int current_gpu_id = -1;
+  ASSERT_EQ(cudaGetDevice(&current_gpu_id), cudaSuccess);
+  EXPECT_GE(current_gpu_id, 0);
+  const std::vector<float> blob =
+      ModelDeployHelper::PreprocessImage(TEST_ASSET, kTargetH, kTargetW);
+  EXPECT_NO_THROW((void)model_deploy->Inference(blob));
+}
+
+TEST(ModelDeployTensorRTTest, InferenceOnOtherGpuThrows) {
+  auto model_deploy = GetOrLoadModel();
+  if (!model_deploy) {
+    GTEST_SKIP() << "set LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
+  }
+
+  int device_count = 0;
+  ASSERT_EQ(cudaGetDeviceCount(&device_count), cudaSuccess);
+  if (device_count < 2) {
+    GTEST_SKIP() << "needs at least 2 GPUs";
+  }
+  int load_gpu_id = -1;
+  ASSERT_EQ(cudaGetDevice(&load_gpu_id), cudaSuccess);
+  const std::vector<float> blob =
+      ModelDeployHelper::PreprocessImage(TEST_ASSET, kTargetH, kTargetW);
+  ASSERT_EQ(cudaSetDevice((load_gpu_id + 1) % device_count), cudaSuccess);
+  EXPECT_THROW((void)model_deploy->Inference(blob), std::runtime_error);
+  ASSERT_EQ(cudaSetDevice(load_gpu_id), cudaSuccess);
+  EXPECT_NO_THROW((void)model_deploy->Inference(blob));
 }
 
 }

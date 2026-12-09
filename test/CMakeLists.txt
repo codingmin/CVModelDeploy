@@ -23,3 +23,6 @@ llmdeploy_add_test(test_ModelDeployTensorRT
   SRCS ${CMAKE_SOURCE_DIR}/src/deploy/ModelDeployHelper.cpp
        ${CMAKE_SOURCE_DIR}/src/deploy/ModelDeployTensorRT.cpp
   LIBS ${OpenCV_LIBS} ${CUDA_LIBRARIES} nvinfer nvonnxparser)
+llmdeploy_add_test(test_logger
+  LIBS nvinfer)
+llmdeploy_add_test(test_common_define)

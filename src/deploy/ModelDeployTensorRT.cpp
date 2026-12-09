@@ -4,6 +4,7 @@
 #include <cctype>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 
 #include "NvInfer.h"
 #include "NvOnnxParser.h"
@@ -40,8 +41,11 @@ void ModelDeployTensorRT::LoadModel(const std::string& model_path) {
   if (is_engine_built) {
     return;
   }
-  using namespace nvinfer1;
-  std::unique_ptr<IRuntime> runtime{createInferRuntime(*m_logger)};
+  LLMDEPLOY_CUDA_CHECK(cudaGetDevice(&m_gpu_id));
+  m_runtime.reset(nvinfer1::createInferRuntime(*m_logger));
+  if (!m_runtime) {
+    throw std::runtime_error("Failed to create TensorRT runtime");
+  }
 
   std::string engine_path = MakeEngineFilePath(model_path);
   std::ifstream fin(engine_path, std::ios::binary);
@@ -51,7 +55,7 @@ void ModelDeployTensorRT::LoadModel(const std::string& model_path) {
     fin.seekg(0, std::ios::beg);
     m_engine_file.resize(static_cast<size_t>(file_size));
     fin.read(m_engine_file.data(), file_size);
-    m_engine.reset(runtime->deserializeCudaEngine(m_engine_file.data(), m_engine_file.size()));
+    m_engine.reset(m_runtime->deserializeCudaEngine(m_engine_file.data(), m_engine_file.size()));
     m_engine_file.clear();
     m_engine_file.shrink_to_fit();
     if (m_engine) {
@@ -69,33 +73,49 @@ void ModelDeployTensorRT::LoadModel(const std::string& model_path) {
     m_engine.reset();
   }
 
-  std::unique_ptr<IBuilder> builder{nvinfer1::createInferBuilder(*m_logger)};
+  std::unique_ptr<nvinfer1::IBuilder> builder{nvinfer1::createInferBuilder(*m_logger)};
+  if (!builder) {
+    throw std::runtime_error("Failed to create TensorRT builder");
+  }
 
   size_t flags =
       1U << static_cast<uint32_t>(nvinfer1::NetworkDefinitionCreationFlag::kSTRONGLY_TYPED);
-  std::unique_ptr<INetworkDefinition> network{builder->createNetworkV2(flags)};
+  std::unique_ptr<nvinfer1::INetworkDefinition> network{builder->createNetworkV2(flags)};
+  if (!network) {
+    throw std::runtime_error("Failed to create TensorRT network definition");
+  }
 
   std::unique_ptr<nvonnxparser::IParser> parser{nvonnxparser::createParser(*network, *m_logger)};
 
   if (!parser->parseFromFile(model_path.c_str(),
                              static_cast<int>(nvinfer1::ILogger::Severity::kWARNING))) {
-    throw std::logic_error("Failed to parse ONNX file");
+    throw std::runtime_error("Failed to parse ONNX file: " + model_path);
   }
 
-  std::unique_ptr<IBuilderConfig> config{builder->createBuilderConfig()};
+  std::unique_ptr<nvinfer1::IBuilderConfig> config{builder->createBuilderConfig()};
+  if (!config) {
+    throw std::runtime_error("Failed to create TensorRT builder config");
+  }
   const long long kOneGB = 1LL << 30;
-  config->setMemoryPoolLimit(MemoryPoolType::kWORKSPACE, kOneGB);
+  config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, kOneGB);
 
-  IOptimizationProfile* profile = builder->createOptimizationProfile();
-  const Dims fixed_dims{4, {1, kChannelNum, kTargetH, kTargetW}};
-  profile->setDimensions(network->getInput(0)->getName(), OptProfileSelector::kMIN, fixed_dims);
-  profile->setDimensions(network->getInput(0)->getName(), OptProfileSelector::kOPT, fixed_dims);
-  profile->setDimensions(network->getInput(0)->getName(), OptProfileSelector::kMAX, fixed_dims);
+  nvinfer1::IOptimizationProfile* profile = builder->createOptimizationProfile();
+  if (!profile) {
+    throw std::runtime_error("Failed to create TensorRT optimization profile");
+  }
+  const nvinfer1::Dims fixed_dims{4, {1, kChannelNum, kTargetH, kTargetW}};
+  profile->setDimensions(network->getInput(0)->getName(), nvinfer1::OptProfileSelector::kMIN,
+                         fixed_dims);
+  profile->setDimensions(network->getInput(0)->getName(), nvinfer1::OptProfileSelector::kOPT,
+                         fixed_dims);
+  profile->setDimensions(network->getInput(0)->getName(), nvinfer1::OptProfileSelector::kMAX,
+                         fixed_dims);
   config->addOptimizationProfile(profile);
 
-  std::unique_ptr<IHostMemory> serialized{builder->buildSerializedNetwork(*network, *config)};
+  std::unique_ptr<nvinfer1::IHostMemory> serialized{
+      builder->buildSerializedNetwork(*network, *config)};
   if (!serialized) {
-    throw std::logic_error("Failed to build serialized network");
+    throw std::runtime_error("Failed to build serialized network");
   }
   m_engine_file.assign(static_cast<const char*>(serialized->data()),
                        static_cast<const char*>(serialized->data()) + serialized->size());
@@ -109,7 +129,7 @@ void ModelDeployTensorRT::LoadModel(const std::string& model_path) {
               << std::endl;
   }
 
-  m_engine.reset(runtime->deserializeCudaEngine(m_engine_file.data(), m_engine_file.size()));
+  m_engine.reset(m_runtime->deserializeCudaEngine(m_engine_file.data(), m_engine_file.size()));
   m_engine_file.clear();
   m_engine_file.shrink_to_fit();
   if (!InitInferenceResources()) {
@@ -201,6 +221,12 @@ void ModelDeployTensorRT::Warmup() {
 std::vector<float> ModelDeployTensorRT::Inference(const std::vector<float>& input_image) {
   if (!is_engine_built || !m_context) {
     throw std::runtime_error("Inference engine is not built yet");
+  }
+  int current_gpu_id = 0;
+  LLMDEPLOY_CUDA_CHECK(cudaGetDevice(&current_gpu_id));
+  if (current_gpu_id != m_gpu_id) {
+    throw std::runtime_error("GPU id mismatch: expect " + std::to_string(m_gpu_id) + ", current " +
+                             std::to_string(current_gpu_id));
   }
   if (input_image.size() != m_input_count) {
     throw std::runtime_error("input size mismatch: expect " + std::to_string(m_input_count));
