@@ -1,4 +1,4 @@
-#include "deploy/ModelDeployHelper.h"
+#include "deploy/ModelDeployImpHelper.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -21,9 +21,9 @@ cv::Mat MakeUniformBgr(int h, int w, int b, int g, int r) {
   return img;
 }
 
-TEST(ModelDeployHelperTest, PathPreprocessReturnsNormalizedChwBlob) {
+TEST(ModelDeployImpHelperTest, PathPreprocessReturnsNormalizedChwBlob) {
   const std::vector<float> blob =
-      ModelDeployHelper::PreprocessImage(TEST_ASSET, kTargetH, kTargetW);
+      deploy::ModelDeployImpHelper::PreprocessImage(TEST_ASSET, kTargetH, kTargetW);
   ASSERT_EQ(blob.size(), static_cast<size_t>(kChannelNum) * kTargetH * kTargetW);
   for (float v : blob) {
     EXPECT_GE(v, -3.0f);
@@ -31,37 +31,38 @@ TEST(ModelDeployHelperTest, PathPreprocessReturnsNormalizedChwBlob) {
   }
 }
 
-TEST(ModelDeployHelperTest, PathPreprocessBadPathThrows) {
-  EXPECT_THROW(ModelDeployHelper::PreprocessImage("/nonexistent/no_such.jpg", kTargetH, kTargetW),
-               std::runtime_error);
+TEST(ModelDeployImpHelperTest, PathPreprocessBadPathThrows) {
+  EXPECT_THROW(
+      deploy::ModelDeployImpHelper::PreprocessImage("/nonexistent/no_such.jpg", kTargetH, kTargetW),
+      std::runtime_error);
 }
 
-TEST(ModelDeployHelperTest, MatOverloadOutputsRgbPlanesWithoutNormalize) {
+TEST(ModelDeployImpHelperTest, MatOverloadOutputsRgbPlanesWithoutNormalize) {
   cv::Mat img = MakeUniformBgr(6, 4, 10, 100, 200);
-  const std::vector<float> blob = ModelDeployHelper::PreprocessImage(img, 6, 4, false);
+  const std::vector<float> blob = deploy::ModelDeployImpHelper::PreprocessImage(img, 6, 4, false);
   ASSERT_EQ(blob.size(), static_cast<size_t>(3) * 6 * 4);
   EXPECT_NEAR(blob[0], 200.0f, 1e-4);
   EXPECT_NEAR(blob[24], 100.0f, 1e-4);
   EXPECT_NEAR(blob[48], 10.0f, 1e-4);
 }
 
-TEST(ModelDeployHelperTest, MatOverloadNormalizesWithImageNetStats) {
+TEST(ModelDeployImpHelperTest, MatOverloadNormalizesWithImageNetStats) {
   cv::Mat img = MakeUniformBgr(4, 4, 10, 100, 200);
-  const std::vector<float> blob = ModelDeployHelper::PreprocessImage(img, 4, 4, true);
+  const std::vector<float> blob = deploy::ModelDeployImpHelper::PreprocessImage(img, 4, 4, true);
   ASSERT_EQ(blob.size(), static_cast<size_t>(3) * 4 * 4);
   EXPECT_NEAR(blob[0], (200.0f / 255.0f - 0.485f) / 0.229f, 1e-4);
   EXPECT_NEAR(blob[16], (100.0f / 255.0f - 0.456f) / 0.224f, 1e-4);
   EXPECT_NEAR(blob[32], (10.0f / 255.0f - 0.406f) / 0.225f, 1e-4);
 }
 
-TEST(ModelDeployHelperTest, MatOverloadChwLayoutIsRowMajorWithinPlane) {
+TEST(ModelDeployImpHelperTest, MatOverloadChwLayoutIsRowMajorWithinPlane) {
   cv::Mat img(6, 4, CV_8UC3);
   for (int y = 0; y < 6; ++y) {
     for (int x = 0; x < 4; ++x) {
       img.at<cv::Vec3b>(y, x) = cv::Vec3b(0, 0, static_cast<uchar>(y * 40 + x));
     }
   }
-  const std::vector<float> blob = ModelDeployHelper::PreprocessImage(img, 6, 4, false);
+  const std::vector<float> blob = deploy::ModelDeployImpHelper::PreprocessImage(img, 6, 4, false);
   ASSERT_EQ(blob.size(), static_cast<size_t>(3) * 6 * 4);
   for (int y = 0; y < 6; ++y) {
     for (int x = 0; x < 4; ++x) {

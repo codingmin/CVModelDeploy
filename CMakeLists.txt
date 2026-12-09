@@ -12,18 +12,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 #add_compile_options(-g)
 
 find_package(OpenCV REQUIRED)
-include_directories(${OpenCV_INCLUDE_DIRS})
-
 find_package(CUDA REQUIRED)
-include_directories(${CUDA_INCLUDE_DIRS})
+find_package(Threads REQUIRED)
 
-include_directories(${CMAKE_SOURCE_DIR}/src)
+add_subdirectory(src/core)
+add_subdirectory(src/deploy)
 
-add_executable(ModelDeployTensorRT
-    src/main.cpp
-    src/deploy/ModelDeployHelper.cpp
-    src/deploy/ModelDeployTensorRT.cpp
-)
+add_executable(ModelDeployTensorRT src/main.cpp)
+target_include_directories(ModelDeployTensorRT PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(ModelDeployTensorRT PRIVATE llmdeploy_deploy ${OpenCV_LIBS})
 
 file(COPY ${CMAKE_SOURCE_DIR}/assets/fishOne.jpg DESTINATION ${CMAKE_BINARY_DIR})
 
@@ -32,10 +29,3 @@ if(LLMDEPLOY_BUILD_TESTS)
   enable_testing()
   add_subdirectory(test)
 endif()
-
-target_link_libraries(ModelDeployTensorRT 
-${OpenCV_LIBS} 
-${CUDA_LIBRARIES}
-nvinfer 
-nvonnxparser
-)

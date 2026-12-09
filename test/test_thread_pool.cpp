@@ -1,4 +1,4 @@
-#include "core/ThreadPool.hpp"
+#include "core/ThreadPool.h"
 
 #include <algorithm>
 #include <atomic>

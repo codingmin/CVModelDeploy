@@ -1,20 +1,23 @@
-#include "deploy/ModelDeployHelper.h"
+#include "deploy/ModelDeployImpHelper.h"
 
 #include <stdexcept>
 
 #include "common/CommonDefine.h"
 
-std::vector<float> ModelDeployHelper::PreprocessImage(const std::string& image_path, const int target_h,
-                                                      const int target_w) {
+namespace deploy {
+
+std::vector<float> ModelDeployImpHelper::PreprocessImage(const std::string& image_path,
+                                                         int target_h, int target_w) {
   cv::Mat img = cv::imread(image_path);
   if (img.empty()) {
-    throw std::runtime_error("Failed to read image: " + image_path);
+    throw std::runtime_error("ModelDeployImpHelper::PreprocessImage: Failed to read image: " +
+                             image_path);
   }
   return PreprocessImage(img, target_h, target_w);
 }
 
-std::vector<float> ModelDeployHelper::PreprocessImage(const cv::Mat& input, const int target_h, const int target_w,
-                                                      const bool normalize) {
+std::vector<float> ModelDeployImpHelper::PreprocessImage(const cv::Mat& input, int target_h,
+                                                         int target_w, bool normalize) {
   cv::Mat resized;
   cv::resize(input, resized, cv::Size(target_w, target_h));
 
@@ -45,4 +48,6 @@ std::vector<float> ModelDeployHelper::PreprocessImage(const cv::Mat& input, cons
     }
   }
   return output;
+}
+
 }

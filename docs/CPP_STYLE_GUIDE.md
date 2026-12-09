@@ -13,7 +13,7 @@
 | D1 | 禁止异常 | **允许异常**，不可恢复错误用 `throw` | 存量代码已大量使用 `std::runtime_error`，全面改返回码代价过高 |
 | D2 | 行宽 80 列 | **行宽上限 100 列** | 现代显示器与 CUDA 长签名下 80 过于局促 |
 | D3 | 成员变量尾下划线 `name_` | **`m_` 前缀**（如 `m_engine`） | 与存量代码一致，且一眼区分成员/局部 |
-| D4 | 文件名 snake_case（`my_class.cc`） | **文件名与主类同名 PascalCase**（`ModelDeployTensorRT.cpp`） | 沿用现状，文件即类 |
+| D4 | 文件名 snake_case（`my_class.cc`） | **文件名与主类同名 PascalCase**（`ModelDeployImpTensorRT.cpp`）；头文件扩展名统一 `.h` | 沿用现状，文件即类 |
 | D5 | 局部变量 snake_case，禁匈牙利前缀 | **新代码 snake_case，不使用匈牙利前缀**；存量文件保持原样、触碰到时渐进迁移 | 避免无意义的大面积 diff |
 | D6 | 缩进 2 空格 | **新代码 2 空格、禁止 Tab**；存量 tab 文件迁移期保持原样 | 同 D5 |
 
@@ -30,7 +30,7 @@
 
 | 元素 | 规则 | 正例 | 反例 |
 |---|---|---|---|
-| 类型/类/结构体/枚举 | PascalCase | `ModelDeployTensorRT`, `GpuPreprocessor` | `model_deploy` |
+| 类型/类/结构体/枚举 | PascalCase | `ModelDeployImpTensorRT`, `BoundedQueue` | `model_deploy` |
 | 函数/方法 | PascalCase | `LoadModel()`, `Inference()`, `GetMaxValueIndex()` | `load_model()` |
 | 局部变量/参数 | snake_case，不用匈牙利前缀 | `input_dims`, `output_count` | `strModelPath`, `vecFloatOutput` |
 | 成员变量 | `m_` + snake_case（偏离项 D3） | `m_engine`, `m_input_count` | `engine_`, `pEngine` |
@@ -57,12 +57,12 @@ size_t szOutputCount = 1;
 格式 `<项目>_<文件名大写>_H_`，**禁止下划线开头**（`_XXX_H_` 中的前导下划线是保留标识符）：
 
 ```cpp
-#ifndef LLMDEPLOY_MODEL_DEPLOY_TENSORRT_H_   // ✅
-#define LLMDEPLOY_MODEL_DEPLOY_TENSORRT_H_
+#ifndef LLMDEPLOY_MODEL_DEPLOY_IMP_TENSOR_RT_H_   // ✅
+#define LLMDEPLOY_MODEL_DEPLOY_IMP_TENSOR_RT_H_
 ...
 #endif
 
-#ifndef _MODEL_DEPLOY_TENSORRT_H_            // ❌ 前导下划线是保留的
+#ifndef _MODEL_DEPLOY_IMP_TENSOR_RT_H_            // ❌ 前导下划线是保留的
 ```
 
 ### 4.2 include 顺序
@@ -70,13 +70,15 @@ size_t szOutputCount = 1;
 本文件对应的头文件 → C 系统头 → C++ 标准库 → 其他库（OpenCV/TensorRT/CUDA）→ 本项目头，各组间空行：
 
 ```cpp
-#include "ModelDeployTensorRT.h"   // ① 对应头文件（验证自包含）
-#include <cuda_runtime.h>          // ② C 系统
+#include "deploy/ModelDeployImpTensorRT.h"   // ① 对应头文件（验证自包含）
+#include <cuda_runtime.h>                    // ② C 系统
+#include <cstddef>
 #include <memory>
 #include <string>
-#include <NvInfer.h>               // ③ 第三方库
-#include <opencv2/opencv.hpp>
-#include "GpuPreprocess.h"         // ④ 本项目
+#include <vector>
+#include <NvInfer.h>                         // ③ 第三方库
+#include "common/Logger.h"                   // ④ 本项目
+#include "deploy/ModelDeployImpBase.h"
 ```
 
 - 测试文件没有一一对应的头文件时，被测组件的头文件放在"对应头文件"位置；其余本项目头按字母序排在本项目组。
@@ -91,22 +93,22 @@ size_t szOutputCount = 1;
 ## 5. 类与结构体
 
 ```cpp
-class ModelDeployTensorRT : public IModelDeploy {
+class ModelDeployImpTensorRT : public ModelDeployImpBase {
 public:
-  ModelDeployTensorRT();
-  ~ModelDeployTensorRT();                      // 有资源释放就不能 =default
+  ModelDeployImpTensorRT() = default;
+  ~ModelDeployImpTensorRT();                      // 有资源释放就不能 =default
 
   // 不需要拷贝的类显式删除（存量做法，保持）
-  ModelDeployTensorRT(const ModelDeployTensorRT&) = delete;
-  ModelDeployTensorRT& operator=(const ModelDeployTensorRT&) = delete;
+  ModelDeployImpTensorRT(const ModelDeployImpTensorRT&) = delete;
+  ModelDeployImpTensorRT& operator=(const ModelDeployImpTensorRT&) = delete;
 
-  virtual void LoadModel(const std::string& model_path) override;
+  void LoadModel(const std::string& model_path) override;
 
 private:
   bool InitInferenceResources();               // 私有方法在前
   // ... 成员函数 ...
 
-  std::shared_ptr<ILogger> m_logger;           // 数据成员最后
+  std::shared_ptr<nvinfer1::ILogger> m_logger;  // 数据成员最后
 };
 ```
 
@@ -124,10 +126,10 @@ private:
 
 ```cpp
 // ✅ 返回值
-std::vector<float> Inference(const cv::Mat& img, int target_h, int target_w);
+std::vector<float> Inference(const std::vector<float>& input_image);
 
 // ❌ 输出参数（除非高频热路径实测证明必要）
-void Inference(const cv::Mat& img, std::vector<float>* output);
+void Inference(const std::vector<float>& input_image, std::vector<float>* output);
 ```
 
 - 单个函数不超过 ~60 行；嵌套不超过 4 层，超过就拆分。
@@ -163,8 +165,9 @@ std::auto_ptr<T> p;                       // 已删除的类型
 - **不可恢复/违反契约**：抛异常，消息带上下文（函数名、期望值、实际值）：
 
 ```cpp
-if (input_count != m_inputCount) {
-  throw std::runtime_error("input size mismatch: expect " + std::to_string(m_inputCount));
+if (input_image.size() != m_input_count) {
+  throw std::runtime_error("ModelDeployImpTensorRT::Inference: input size mismatch: expect " +
+                           std::to_string(m_input_count));
 }
 ```
 
@@ -210,7 +213,7 @@ void Inference() {
 }
 
 // ✅ 成员资源初始化一次
-bool ModelDeployTensorRT::InitInferenceResources() { /* 一次性创建 */ }
+bool ModelDeployImpTensorRT::InitInferenceResources() { /* 一次性创建 */ }
 ```
 
 ### 9.3 主机-设备传输
@@ -275,7 +278,7 @@ bool InitInferenceResources()
 
 - **clang-format**：仓库提供 `.clang-format`（Google 基础 + 行宽 100），新代码提交前格式化；对存量 tab 文件运行会产生大 diff，择机统一。
 - **clang-tidy / cpplint**：建议后续接入 CI，初版不强制。
-- 构建：CMake 目标名与主类一致；新源文件加进 `add_executable` 列表；CUDA 源文件（.cu）需 `project(... CXX CUDA)`。
+- 构建：目标名见 README 目录树（`llmdeploy_core`、`llmdeploy_deploy` 两个共享库，`ModelDeployTensorRT` 主程序，`LLMDeployTests` 单测）；新源文件加进所在目录的 `CMakeLists.txt`；CUDA 源文件（.cu）需 `project(... CXX CUDA)`。
 
 ## 13. Code Review 自检清单
 

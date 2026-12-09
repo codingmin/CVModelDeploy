@@ -1,13 +1,12 @@
 #include <algorithm>
 #include <iostream>
-#include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "common/CommonDefine.h"
-#include "deploy/IModelDeploy.h"
-#include "deploy/ModelDeployHelper.h"
-#include "deploy/ModelDeployTensorRT.h"
+#include "deploy/ModelDeploy.h"
+#include "deploy/ModelDeployImpHelper.h"
 
 namespace {
 
@@ -41,13 +40,14 @@ int main(int argc, char* argv[]) {
   try {
     std::cout << "Loading model from: " << model_path << std::endl;
 
-    std::shared_ptr<IModelDeploy> model_deploy = std::make_shared<ModelDeployTensorRT>();
-    model_deploy->LoadModel(model_path);
+    deploy::ModelDeploy model_deploy;
+    model_deploy.Init(deploy::DeploySettings{});
+    model_deploy.LoadModel(model_path);
 
     const std::vector<float> preprocessed_image =
-        ModelDeployHelper::PreprocessImage(image_path, kTargetH, kTargetW);
+        deploy::ModelDeployImpHelper::PreprocessImage(image_path, kTargetH, kTargetW);
 
-    const std::vector<float> result = model_deploy->Inference(preprocessed_image);
+    const std::vector<float> result = model_deploy.Inference(preprocessed_image);
     if (result.empty()) {
       throw std::runtime_error("inference returned empty output");
     }
@@ -56,8 +56,8 @@ int main(int argc, char* argv[]) {
     if (static_cast<size_t>(max_index) >= imagenet_zh_labels.size()) {
       throw std::runtime_error("predicted index out of label range: " + std::to_string(max_index));
     }
-    std::cout << "Predicted class index: " << max_index << "; predicted class name: "
-              << imagenet_zh_labels[max_index] << std::endl;
+    std::cout << "Predicted class index: " << max_index
+              << "; predicted class name: " << imagenet_zh_labels[max_index] << std::endl;
   } catch (const std::exception& e) {
     std::cerr << "error: " << e.what() << std::endl;
     return 1;

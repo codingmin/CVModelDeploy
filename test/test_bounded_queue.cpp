@@ -1,39 +1,49 @@
-#include "core/BoundedQueue.hpp"
+#include "core/BoundedQueue.h"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <mutex>
+#include <optional>
 #include <set>
-#include <string>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "core_template_definitions.h"
+
 namespace {
+
+int PopValue(deploy::BoundedQueue<int>& q) {
+  const std::optional<int> v = q.Pop();
+  EXPECT_TRUE(v.has_value());
+  return v.value_or(-1);
+}
 
 TEST(BoundedQueueTest, PushPopIsFifo) {
   deploy::BoundedQueue<int> q(8);
   q.Push(1);
   q.Push(2);
   q.Push(3);
-  EXPECT_EQ(q.Pop(), 1);
-  EXPECT_EQ(q.Pop(), 2);
-  EXPECT_EQ(q.Pop(), 3);
+  EXPECT_EQ(PopValue(q), 1);
+  EXPECT_EQ(PopValue(q), 2);
+  EXPECT_EQ(PopValue(q), 3);
 }
 
-TEST(BoundedQueueTest, PopOnEmptyAfterStopReturnsDefault) {
+TEST(BoundedQueueTest, PopOnEmptyAfterCloseReturnsNullopt) {
   deploy::BoundedQueue<int> q(4);
-  q.Stop();
-  EXPECT_EQ(q.Pop(), 0);
-  EXPECT_TRUE(q.Stopped());
+  q.Close();
+  EXPECT_FALSE(q.Pop().has_value());
+  EXPECT_TRUE(q.IsClosed());
 }
 
-TEST(BoundedQueueTest, StopUnblocksWaitingPop) {
+TEST(BoundedQueueTest, CloseUnblocksWaitingPop) {
   deploy::BoundedQueue<int> q(4);
   std::thread waiter([&q] { q.Pop(); });
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  q.Stop();
+  q.Close();
   waiter.join();
   SUCCEED();
 }
@@ -56,6 +66,52 @@ TEST(BoundedQueueTest, PushBlocksWhenFullThenUnblocksAfterPop) {
   EXPECT_EQ(q.Pop(), 3);
 }
 
+TEST(BoundedQueueTest, CloseUnblocksWaitingPush) {
+  deploy::BoundedQueue<int> q(1);
+  q.Push(1);
+  std::atomic<bool> push_returned{false};
+  std::thread producer([&] {
+    const bool pushed = q.Push(2);
+    EXPECT_FALSE(pushed);
+    push_returned = true;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_FALSE(push_returned.load());
+  q.Close();
+  producer.join();
+  EXPECT_TRUE(push_returned.load());
+}
+
+TEST(BoundedQueueTest, PushReturnsFalseAfterClose) {
+  deploy::BoundedQueue<int> q(4);
+  EXPECT_TRUE(q.Push(1));
+  q.Close();
+  EXPECT_FALSE(q.Push(2));
+  EXPECT_EQ(PopValue(q), 1);
+}
+
+TEST(BoundedQueueTest, CloseDrainsItemsPushedBeforeClose) {
+  deploy::BoundedQueue<int> q(4);
+  q.Push(1);
+  q.Push(2);
+  q.Close();
+  EXPECT_EQ(PopValue(q), 1);
+  EXPECT_EQ(PopValue(q), 2);
+  EXPECT_FALSE(q.Pop().has_value());
+}
+
+TEST(BoundedQueueTest, CloseIsIdempotent) {
+  deploy::BoundedQueue<int> q(4);
+  q.Close();
+  q.Close();
+  EXPECT_TRUE(q.IsClosed());
+  EXPECT_FALSE(q.Pop().has_value());
+}
+
+TEST(BoundedQueueTest, ZeroCapacityThrows) {
+  EXPECT_THROW(deploy::BoundedQueue<int> q(0), std::invalid_argument);
+}
+
 TEST(BoundedQueueTest, MultiProducerMultiConsumerNoLoss) {
   constexpr int kProducers = 4, kConsumers = 4, kPerProducer = 500;
   deploy::BoundedQueue<int> q(16);
@@ -65,11 +121,9 @@ TEST(BoundedQueueTest, MultiProducerMultiConsumerNoLoss) {
 
   for (int c = 0; c < kConsumers; ++c)
     consumers.emplace_back([&] {
-      for (;;) {
-        int v = q.Pop();
-        if (v < 0) break;
+      while (std::optional<int> v = q.Pop()) {
         std::lock_guard<std::mutex> lk(mu);
-        consumed.insert(v);
+        consumed.insert(*v);
       }
     });
   for (int p = 0; p < kProducers; ++p)
@@ -77,7 +131,7 @@ TEST(BoundedQueueTest, MultiProducerMultiConsumerNoLoss) {
       for (int i = 0; i < kPerProducer; ++i) q.Push(p * kPerProducer + i);
     });
   for (auto& t : producers) t.join();
-  for (int c = 0; c < kConsumers; ++c) q.Push(-1);
+  q.Close();
   for (auto& t : consumers) t.join();
 
   ASSERT_EQ(static_cast<int>(consumed.size()), kProducers * kPerProducer);
