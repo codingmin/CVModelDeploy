@@ -1,4 +1,4 @@
-#include "core/InferPipeline.h"
+#include "core/InferPipeline.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -19,8 +19,7 @@
 
 #include <gtest/gtest.h>
 
-#include "core/BoundedQueue.h"
-#include "core_template_definitions.h"
+#include "core/BoundedQueue.hpp"
 
 namespace {
 

@@ -4,6 +4,7 @@
 #include <cuda_runtime.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -24,28 +25,35 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
   ModelDeployImpTensorRT(ModelDeployImpTensorRT&&) = delete;
   ModelDeployImpTensorRT& operator=(ModelDeployImpTensorRT&&) = delete;
 
-  void Init(const DeploySettings& settings) override;
-  void LoadModel(const std::string& model_path) override;
-  std::vector<float> Inference(const std::vector<float>& input_image) override;
+  void LoadModel(const std::string& model_path,
+                 const std::vector<std::vector<int64_t>>& input_shapes) override;
+  std::vector<TensorInfo> InputInfos() const override;
+  std::vector<TensorInfo> OutputInfos() const override;
+  std::vector<Tensor> Inference(std::vector<TensorView> inputs) override;
 
  private:
-  bool InitInferenceResources();
+  struct Binding {
+    TensorInfo info;
+    size_t count = 0;
+    void* device = nullptr;
+    std::byte* host = nullptr;
+  };
+
+  void CreateRuntime();
+  void SetEngine(std::shared_ptr<nvinfer1::ICudaEngine> engine, const std::string& context);
+  void InitInferenceResources(nvinfer1::ICudaEngine& engine);
+  static void ReleaseBindings(std::vector<Binding>& bindings);
+  void RequireLoaded(const std::string& context) const;
   void Warmup();
 
   std::shared_ptr<nvinfer1::ILogger> m_logger = std::make_shared<MyLogger>();
   std::unique_ptr<nvinfer1::IRuntime> m_runtime;
-  std::vector<char> m_engine_file;
-  bool m_is_engine_built = false;
   std::shared_ptr<nvinfer1::ICudaEngine> m_engine;
   std::unique_ptr<nvinfer1::IExecutionContext> m_context;
   int m_device_id = -1;
   cudaStream_t m_stream = nullptr;
-  void* m_d_input = nullptr;
-  void* m_d_output = nullptr;
-  float* m_p_input = nullptr;
-  float* m_p_output = nullptr;
-  size_t m_input_count = 0;
-  size_t m_output_count = 0;
+  std::vector<Binding> m_inputs;
+  std::vector<Binding> m_outputs;
 };
 
 }

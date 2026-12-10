@@ -1,4 +1,4 @@
-#include "core/BoundedQueue.h"
+#include "core/BoundedQueue.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -11,8 +11,6 @@
 #include <vector>
 
 #include <gtest/gtest.h>
-
-#include "core_template_definitions.h"
 
 namespace {
 

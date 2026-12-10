@@ -1,11 +1,15 @@
+#include "deploy/ModelDeploy.h"
+
 #include <cuda_runtime.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -13,12 +17,22 @@
 #include <gtest/gtest.h>
 
 #include "common/CommonDefine.h"
-#include "deploy/ModelDeploy.h"
-#include "deploy/ModelDeployImpHelper.h"
+#include "core/InferPipeline.hpp"
+#include "preprocess/ImagePreprocess.hpp"
 
 namespace {
 
 constexpr int kBatchCount = 32;
+constexpr int kWorkers = 8;
+constexpr size_t kQueueCap = 16;
+const std::vector<std::vector<int64_t>> kInputShapes = {{1, 3, kTargetH, kTargetW}};
+const char* const kSkipMessage =
+    "set LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
+
+struct Frame {
+  std::string path;
+  std::vector<float> blob;
+};
 
 const char* GetModelPath() {
   const char* model_path = std::getenv("LLMDEPLOY_ONNX_MODEL");
@@ -35,21 +49,57 @@ std::shared_ptr<deploy::ModelDeploy> GetOrLoadModel() {
       return std::shared_ptr<deploy::ModelDeploy>{};
     }
     auto result = std::make_shared<deploy::ModelDeploy>();
-    result->Init(deploy::DeploySettings{});
-    result->LoadModel(model_path);
+    result->LoadModel(model_path, kInputShapes);
     return result;
   }();
   return model;
 }
 
+deploy::TensorInfo ImageInput(const deploy::ModelDeploy& model) {
+  return model.InputInfos().front();
+}
+
+std::vector<float> LoadImageBlob(const deploy::ModelDeploy& model) {
+  const deploy::TensorInfo input = ImageInput(model);
+  return deploy::ImagePreprocess::PreprocessImage(TEST_ASSET, static_cast<int>(input.shape[2]),
+                                                  static_cast<int>(input.shape[3]));
+}
+
+std::vector<float> InferFloat(deploy::ModelDeploy& model, const std::vector<float>& blob,
+                              const std::vector<int64_t>& shape) {
+  std::vector<deploy::Tensor> outputs = model.Inference({deploy::MakeTensorView(blob, shape)});
+  return deploy::FromTensor<float>(outputs.front());
+}
+
+int Top1Index(const std::vector<float>& logits) {
+  return static_cast<int>(std::distance(logits.begin(), std::ranges::max_element(logits)));
+}
+
 void ExpectValidPrediction(const std::vector<float>& result, const std::string& tag) {
   ASSERT_FALSE(result.empty()) << tag << ": empty inference output";
-  const int max_index =
-      static_cast<int>(std::distance(result.begin(), std::ranges::max_element(result)));
-  EXPECT_GE(max_index, 0);
-  EXPECT_LT(max_index, static_cast<int>(result.size()));
+  const int max_index = Top1Index(result);
+  ASSERT_GE(max_index, 0);
+  ASSERT_LT(max_index, static_cast<int>(imagenet_zh_labels.size()));
   std::cout << tag << " -> class " << max_index << " (" << imagenet_zh_labels[max_index] << ")"
             << std::endl;
+}
+
+void ExpectNear(const std::vector<float>& actual, const std::vector<float>& expect,
+                float tolerance = 1e-5f) {
+  ASSERT_EQ(actual.size(), expect.size());
+  for (size_t i = 0; i < expect.size(); ++i) {
+    EXPECT_NEAR(actual[i], expect[i], tolerance) << "index " << i;
+  }
+}
+
+template <class Action>
+std::string CatchRuntimeError(Action&& action) {
+  try {
+    action();
+  } catch (const std::runtime_error& e) {
+    return e.what();
+  }
+  return {};
 }
 
 void PrintBatchThroughput(const std::string& tag, int frame_count, double ms) {
@@ -58,19 +108,19 @@ void PrintBatchThroughput(const std::string& tag, int frame_count, double ms) {
 }
 
 TEST(ModelDeployTensorRTTest, LocalImageRepeatedInference) {
-  auto model_deploy = GetOrLoadModel();
-  if (!model_deploy) {
-    GTEST_SKIP() << "set LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
   }
 
   constexpr int kRepeatCount = 5;
+  const deploy::TensorInfo input = ImageInput(*model);
   double total_time_ms = 0.0;
   size_t expect_size = 0;
   for (int i = 0; i < kRepeatCount; ++i) {
     const auto start_time = std::chrono::steady_clock::now();
-    const std::vector<float> preprocessed_image =
-        deploy::ModelDeployImpHelper::PreprocessImage(TEST_ASSET, kTargetH, kTargetW);
-    const std::vector<float> result = model_deploy->Inference(preprocessed_image);
+    const std::vector<float> blob = LoadImageBlob(*model);
+    const std::vector<float> result = InferFloat(*model, blob, input.shape);
     const double elapsed_ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_time)
             .count();
@@ -90,17 +140,20 @@ TEST(ModelDeployTensorRTTest, LocalImageRepeatedInference) {
 }
 
 TEST(ModelDeployTensorRTTest, SerialBatch) {
-  auto model_deploy = GetOrLoadModel();
-  if (!model_deploy) {
-    GTEST_SKIP() << "set LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
   }
 
   const std::vector<std::string> batch_paths(kBatchCount, TEST_ASSET);
+  const deploy::TensorInfo input = ImageInput(*model);
+  const int target_h = static_cast<int>(input.shape[2]);
+  const int target_w = static_cast<int>(input.shape[3]);
 
   const auto serial_t0 = std::chrono::steady_clock::now();
-  for (const auto& p : batch_paths) {
-    const auto blob = deploy::ModelDeployImpHelper::PreprocessImage(p, kTargetH, kTargetW);
-    (void)model_deploy->Inference(blob);
+  for (int i = 0; i < kBatchCount; ++i) {
+    const auto blob = deploy::ImagePreprocess::PreprocessImage(batch_paths[i], target_h, target_w);
+    (void)InferFloat(*model, blob, input.shape);
   }
   const double serial_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - serial_t0)
@@ -110,58 +163,70 @@ TEST(ModelDeployTensorRTTest, SerialBatch) {
 }
 
 TEST(ModelDeployTensorRTTest, PipelineBatch) {
-  auto model_deploy = GetOrLoadModel();
-  if (!model_deploy) {
-    GTEST_SKIP() << "set LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
   }
 
+  const deploy::TensorInfo input = ImageInput(*model);
+  const int target_h = static_cast<int>(input.shape[2]);
+  const int target_w = static_cast<int>(input.shape[3]);
   const std::vector<std::string> batch_paths(kBatchCount, TEST_ASSET);
-
   std::atomic<int> ok_frames{0};
-  deploy::PipelineOptions opt;
-  opt.workers = 8;
-  opt.queue_cap = 16;
-  opt.on_result = [&ok_frames](const std::vector<float>& result) {
-    const int id = ok_frames.fetch_add(1);
-    if (id >= 3)
-      return;
-    const int max_index =
-        static_cast<int>(std::distance(result.begin(), std::ranges::max_element(result)));
-    std::cout << "[Pipeline] frame #" << id << " -> class " << max_index << " ("
-              << imagenet_zh_labels[max_index] << ")" << std::endl;
-  };
 
   const auto pipeline_t0 = std::chrono::steady_clock::now();
-  model_deploy->RunBatchInference(batch_paths, opt);
+  deploy::InferPipeline<std::string, Frame> pipeline;
+  pipeline.SetPipe(kQueueCap);
+  pipeline.SetProducer(
+      kWorkers, [target_h, target_w](const std::string& path) -> std::optional<Frame> {
+        try {
+          return Frame{path, deploy::ImagePreprocess::PreprocessImage(path, target_h, target_w)};
+        } catch (const std::exception&) {
+          std::cout << "warn: decode failed, skip frame: " << path << std::endl;
+          return std::nullopt;
+        }
+      });
+  pipeline.SetConsumer([&model, &ok_frames, &input](Frame frame) {
+    const std::vector<float> result = InferFloat(*model, frame.blob, input.shape);
+    const int id = ok_frames.fetch_add(1);
+    if (id >= 3) {
+      return;
+    }
+    const int max_index = Top1Index(result);
+    std::cout << "[Pipeline] frame #" << id << " -> class " << max_index << " ("
+              << imagenet_zh_labels[max_index] << ")" << std::endl;
+  });
+  pipeline.Start();
+  for (const std::string& path : batch_paths) {
+    pipeline.Submit(path);
+  }
+  pipeline.WaitStop();
   const double pipeline_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pipeline_t0)
           .count();
 
   EXPECT_EQ(ok_frames.load(), kBatchCount);
   EXPECT_GT(pipeline_ms, 0.0);
-
   PrintBatchThroughput("Pipeline", kBatchCount, pipeline_ms);
   std::cout << "[Pipeline] " << ok_frames.load() << "/" << kBatchCount << " ok" << std::endl;
 }
 
 TEST(ModelDeployTensorRTTest, InferenceOnLoadGpuSucceeds) {
-  auto model_deploy = GetOrLoadModel();
-  if (!model_deploy) {
-    GTEST_SKIP() << "set LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
   }
 
   int current_gpu_id = -1;
   ASSERT_EQ(cudaGetDevice(&current_gpu_id), cudaSuccess);
   EXPECT_GE(current_gpu_id, 0);
-  const std::vector<float> blob =
-      deploy::ModelDeployImpHelper::PreprocessImage(TEST_ASSET, kTargetH, kTargetW);
-  EXPECT_NO_THROW((void)model_deploy->Inference(blob));
+  EXPECT_NO_THROW((void)InferFloat(*model, LoadImageBlob(*model), ImageInput(*model).shape));
 }
 
 TEST(ModelDeployTensorRTTest, InferenceOnOtherGpuThrows) {
-  auto model_deploy = GetOrLoadModel();
-  if (!model_deploy) {
-    GTEST_SKIP() << "set LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
   }
 
   int device_count = 0;
@@ -171,38 +236,141 @@ TEST(ModelDeployTensorRTTest, InferenceOnOtherGpuThrows) {
   }
   int load_gpu_id = -1;
   ASSERT_EQ(cudaGetDevice(&load_gpu_id), cudaSuccess);
-  const std::vector<float> blob =
-      deploy::ModelDeployImpHelper::PreprocessImage(TEST_ASSET, kTargetH, kTargetW);
+  const std::vector<float> blob = LoadImageBlob(*model);
+  const std::vector<int64_t> shape = ImageInput(*model).shape;
   ASSERT_EQ(cudaSetDevice((load_gpu_id + 1) % device_count), cudaSuccess);
-  EXPECT_THROW((void)model_deploy->Inference(blob), std::runtime_error);
+  EXPECT_THROW((void)InferFloat(*model, blob, shape), std::runtime_error);
   ASSERT_EQ(cudaSetDevice(load_gpu_id), cudaSuccess);
-  EXPECT_NO_THROW((void)model_deploy->Inference(blob));
+  EXPECT_NO_THROW((void)InferFloat(*model, blob, shape));
 }
 
-TEST(ModelDeployTensorRTTest, InitRejectsUnknownDeviceThenAcceptsCurrentDevice) {
+TEST(ModelDeployTensorRTTest, LoadModelRejectsBadCallsThenGoodPathSucceeds) {
   const char* model_path = GetModelPath();
   if (model_path == nullptr) {
-    GTEST_SKIP() << "set LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
+    GTEST_SKIP() << kSkipMessage;
   }
 
-  int device_count = 0;
-  ASSERT_EQ(cudaGetDeviceCount(&device_count), cudaSuccess);
-  ASSERT_GT(device_count, 0);
+  deploy::ModelDeploy model;
+  EXPECT_THROW(model.LoadModel("/nonexistent/no_such_model.onnx"), std::runtime_error);
+  const std::string message = CatchRuntimeError([&] { model.LoadModel(model_path); });
+  EXPECT_NE(message.find("needs input_shapes"), std::string::npos);
+
+  ASSERT_NO_THROW(model.LoadModel(model_path, kInputShapes));
+  EXPECT_NO_THROW(model.LoadModel("/nonexistent/other.onnx"));
+  const deploy::TensorInfo input = ImageInput(model);
+  const std::vector<float> logits = InferFloat(model, LoadImageBlob(model), input.shape);
+  ExpectValidPrediction(logits, "LoadModel");
+  ExpectNear(InferFloat(model, LoadImageBlob(model), input.shape), logits);
+}
+
+TEST(ModelDeployTensorRTTest, LoadModelRejectsWrongShapeSpec) {
+  const char* model_path = GetModelPath();
+  if (model_path == nullptr) {
+    GTEST_SKIP() << kSkipMessage;
+  }
 
   deploy::ModelDeploy model;
-  deploy::DeploySettings settings;
-  settings.device_id = device_count;
-  EXPECT_THROW(model.Init(settings), std::invalid_argument);
-  EXPECT_THROW(model.LoadModel(model_path), std::logic_error);
+  const std::vector<std::vector<int64_t>> kWrongSpecs[] = {
+      {{1, 3, kTargetH}},
+      {{1, 3, kTargetH, kTargetW}, {1, 3, kTargetH, kTargetW}},
+      {{1, 0, kTargetH, kTargetW}},
+  };
+  for (const auto& spec : kWrongSpecs) {
+    EXPECT_THROW(model.LoadModel(model_path, spec), std::runtime_error);
+  }
+}
 
-  int current_device_id = -1;
-  ASSERT_EQ(cudaGetDevice(&current_device_id), cudaSuccess);
-  settings.device_id = current_device_id;
-  EXPECT_NO_THROW(model.Init(settings));
-  EXPECT_NO_THROW(model.LoadModel(model_path));
-  const std::vector<float> blob =
-      deploy::ModelDeployImpHelper::PreprocessImage(TEST_ASSET, kTargetH, kTargetW);
-  EXPECT_NO_THROW((void)model.Inference(blob));
+TEST(ModelDeployTensorRTTest, InputInfosMatchEngineInput) {
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+
+  const std::vector<deploy::TensorInfo> infos = model->InputInfos();
+  ASSERT_EQ(infos.size(), 1u);
+  EXPECT_FALSE(infos[0].name.empty());
+  EXPECT_EQ(infos[0].dtype, deploy::DType::kF32);
+  EXPECT_EQ(infos[0].shape, (std::vector<int64_t>{1, 3, kTargetH, kTargetW}));
+}
+
+TEST(ModelDeployTensorRTTest, OutputInfosMatchEngineOutput) {
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+
+  const std::vector<deploy::TensorInfo> infos = model->OutputInfos();
+  ASSERT_EQ(infos.size(), 1u);
+  EXPECT_FALSE(infos[0].name.empty());
+  EXPECT_EQ(infos[0].dtype, deploy::DType::kF32);
+  EXPECT_EQ(infos[0].shape, (std::vector<int64_t>{1, 1000}));
+}
+
+TEST(ModelDeployTensorRTTest, InferenceReturnsOutputTensor) {
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+
+  const deploy::TensorInfo input = ImageInput(*model);
+  const deploy::TensorInfo output = model->OutputInfos().front();
+  const std::vector<deploy::Tensor> outputs =
+      model->Inference({deploy::MakeTensorView(LoadImageBlob(*model), input.shape)});
+  ASSERT_EQ(outputs.size(), 1u);
+  EXPECT_EQ(outputs[0].dtype, output.dtype);
+  EXPECT_EQ(outputs[0].shape, output.shape);
+  EXPECT_EQ(outputs[0].data.size(), 1000u * sizeof(float));
+  ExpectValidPrediction(deploy::FromTensor<float>(outputs[0]), "InferenceReturnsOutputTensor");
+}
+
+TEST(ModelDeployTensorRTTest, WrongInputCountThrows) {
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+
+  EXPECT_THROW((void)model->Inference(std::vector<deploy::TensorView>{}), std::runtime_error);
+  const std::vector<deploy::TensorInfo> infos = model->InputInfos();
+  ASSERT_EQ(infos.size(), 1u);
+  std::vector<deploy::TensorView> too_many{
+      deploy::MakeTensorView(LoadImageBlob(*model), infos[0].shape),
+      deploy::MakeTensorView(LoadImageBlob(*model), infos[0].shape)};
+  EXPECT_THROW((void)model->Inference(std::move(too_many)), std::runtime_error);
+}
+
+TEST(ModelDeployTensorRTTest, WrongShapeThrows) {
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+
+  const std::vector<float> blob = LoadImageBlob(*model);
+  const deploy::TensorInfo input = ImageInput(*model);
+  const deploy::TensorView wrong{deploy::DType::kF32,
+                                 {1, static_cast<int64_t>(deploy::NumElements(input.shape))},
+                                 blob.data()};
+  EXPECT_THROW((void)model->Inference(std::vector<deploy::TensorView>{wrong}), std::runtime_error);
+}
+
+TEST(ModelDeployTensorRTTest, WrongDtypeThrows) {
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+
+  const std::vector<float> blob = LoadImageBlob(*model);
+  const deploy::TensorView wrong{deploy::DType::kF16, ImageInput(*model).shape, blob.data()};
+  EXPECT_THROW((void)model->Inference(std::vector<deploy::TensorView>{wrong}), std::runtime_error);
+}
+
+TEST(ModelDeployTensorRTTest, NullDataThrows) {
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+
+  const deploy::TensorView wrong{deploy::DType::kF32, ImageInput(*model).shape, nullptr};
+  EXPECT_THROW((void)model->Inference(std::vector<deploy::TensorView>{wrong}), std::runtime_error);
 }
 
 }

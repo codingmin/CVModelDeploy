@@ -1,4 +1,4 @@
-#include "core/PipeConsumer.h"
+#include "core/PipeConsumer.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -14,8 +14,6 @@
 #include <vector>
 
 #include <gtest/gtest.h>
-
-#include "core_template_definitions.h"
 
 namespace {
 
@@ -60,7 +58,7 @@ TEST(PipeConsumerTest, ReceivesItemsPushedBeforeStart) {
   std::vector<int> received;
   {
     deploy::PipeConsumer<int> consumer(pipe, [&](int v) { received.push_back(v); });
-    consumer.Join();
+    consumer.WaitStop();
   }
   std::vector<int> expect{1, 2, 3, 4, 5};
   EXPECT_EQ(received, expect);
@@ -75,22 +73,32 @@ TEST(PipeConsumerTest, ProcessesItemsUntilClose) {
       EXPECT_TRUE(pipe.Push(i));
     }
     pipe.Close();
-    consumer.Join();
+    consumer.WaitStop();
   }
   EXPECT_EQ(received.load(), 100);
 }
 
-TEST(PipeConsumerTest, JoinClosesOpenPipe) {
+TEST(PipeConsumerTest, WaitStopClosesOpenPipe) {
   deploy::BoundedQueue<int> pipe(4);
   std::atomic<int> received{0};
   deploy::PipeConsumer<int> consumer(pipe, [&](int) { ++received; });
   EXPECT_FALSE(pipe.IsClosed());
-  consumer.Join();
+  consumer.WaitStop();
   EXPECT_TRUE(pipe.IsClosed());
   EXPECT_EQ(received.load(), 0);
 }
 
-TEST(PipeConsumerTest, HandlerExceptionRethrownByJoin) {
+TEST(PipeConsumerTest, WaitStopIsIdempotent) {
+  deploy::BoundedQueue<int> pipe(4);
+  std::atomic<int> received{0};
+  deploy::PipeConsumer<int> consumer(pipe, [&](int) { ++received; });
+  consumer.WaitStop();
+  EXPECT_NO_THROW(consumer.WaitStop());
+  EXPECT_TRUE(pipe.IsClosed());
+  EXPECT_EQ(received.load(), 0);
+}
+
+TEST(PipeConsumerTest, HandlerExceptionRethrownByWaitStop) {
   deploy::BoundedQueue<int> pipe(4);
   pipe.Push(1);
   pipe.Close();
@@ -99,8 +107,9 @@ TEST(PipeConsumerTest, HandlerExceptionRethrownByJoin) {
     ++received;
     throw std::runtime_error("boom");
   });
-  EXPECT_THROW(consumer.Join(), std::runtime_error);
+  EXPECT_THROW(consumer.WaitStop(), std::runtime_error);
   EXPECT_EQ(received.load(), 1);
+  EXPECT_NO_THROW(consumer.WaitStop());
 }
 
 TEST(PipeConsumerTest, HandlerExceptionKeepsType) {
@@ -108,7 +117,7 @@ TEST(PipeConsumerTest, HandlerExceptionKeepsType) {
   pipe.Push(1);
   pipe.Close();
   deploy::PipeConsumer<int> consumer(pipe, [](int) { throw std::invalid_argument("bad"); });
-  EXPECT_THROW(consumer.Join(), std::invalid_argument);
+  EXPECT_THROW(consumer.WaitStop(), std::invalid_argument);
 }
 
 TEST(PipeConsumerTest, HandlerExceptionClosesPipe) {
@@ -121,7 +130,7 @@ TEST(PipeConsumerTest, HandlerExceptionClosesPipe) {
   });
   EXPECT_TRUE(WaitFor([&pipe] { return pipe.IsClosed(); }));
   EXPECT_EQ(received.load(), 1);
-  EXPECT_THROW(consumer.Join(), std::runtime_error);
+  EXPECT_THROW(consumer.WaitStop(), std::runtime_error);
 }
 
 TEST(PipeConsumerTest, HandlerStopsAtFirstError) {
@@ -137,7 +146,7 @@ TEST(PipeConsumerTest, HandlerStopsAtFirstError) {
       throw std::runtime_error("boom");
     }
   });
-  EXPECT_THROW(consumer.Join(), std::runtime_error);
+  EXPECT_THROW(consumer.WaitStop(), std::runtime_error);
   EXPECT_EQ(received.load(), 2);
   EXPECT_EQ(pipe.Pop().value_or(-1), 3);
 }
@@ -170,7 +179,7 @@ TEST(PipeConsumerTest, CustomQueueTypeIsAccepted) {
   std::vector<int> received;
   {
     deploy::PipeConsumer<int, PrefilledQueue> consumer(pipe, [&](int v) { received.push_back(v); });
-    consumer.Join();
+    consumer.WaitStop();
   }
   std::vector<int> expect{1, 2, 3};
   EXPECT_EQ(received, expect);

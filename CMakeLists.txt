@@ -1,4 +1,4 @@
-CMAKE_MINIMUM_REQUIRED(VERSION 3.10)
+CMAKE_MINIMUM_REQUIRED(VERSION 3.28)
 
 project(ModelDeployTensorRT CXX)
 
@@ -12,10 +12,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 #add_compile_options(-g)
 
 find_package(OpenCV REQUIRED)
-find_package(CUDA REQUIRED)
+find_package(CUDAToolkit REQUIRED)
 find_package(Threads REQUIRED)
 
-add_subdirectory(src/core)
 add_subdirectory(src/deploy)
 
 add_executable(ModelDeployTensorRT src/main.cpp)

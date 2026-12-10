@@ -13,7 +13,7 @@
 | D1 | 禁止异常 | **允许异常**，不可恢复错误用 `throw` | 存量代码已大量使用 `std::runtime_error`，全面改返回码代价过高 |
 | D2 | 行宽 80 列 | **行宽上限 100 列** | 现代显示器与 CUDA 长签名下 80 过于局促 |
 | D3 | 成员变量尾下划线 `name_` | **`m_` 前缀**（如 `m_engine`） | 与存量代码一致，且一眼区分成员/局部 |
-| D4 | 文件名 snake_case（`my_class.cc`） | **文件名与主类同名 PascalCase**（`ModelDeployImpTensorRT.cpp`）；头文件扩展名统一 `.h` | 沿用现状，文件即类 |
+| D4 | 文件名 snake_case（`my_class.cc`） | **文件名与主类同名 PascalCase**（`ModelDeployImpTensorRT.cpp`）；头文件扩展名 `.h`，只有头文件的模块（`src/core` 并发组件、`src/preprocess` 图片预处理）例外用 `.hpp`（实现在头文件里） | 沿用现状，文件即类 |
 | D5 | 局部变量 snake_case，禁匈牙利前缀 | **新代码 snake_case，不使用匈牙利前缀**；存量文件保持原样、触碰到时渐进迁移 | 避免无意义的大面积 diff |
 | D6 | 缩进 2 空格 | **新代码 2 空格、禁止 Tab**；存量 tab 文件迁移期保持原样 | 同 D5 |
 
@@ -65,6 +65,8 @@ size_t szOutputCount = 1;
 #ifndef _MODEL_DEPLOY_IMP_TENSOR_RT_H_            // ❌ 前导下划线是保留的
 ```
 
+`.hpp` 文件的保护宏同样以 `_H_` 结尾（`LLMDEPLOY_INFER_PIPELINE_H_`）。
+
 ### 4.2 include 顺序
 
 本文件对应的头文件 → C 系统头 → C++ 标准库 → 其他库（OpenCV/TensorRT/CUDA）→ 本项目头，各组间空行：
@@ -87,7 +89,7 @@ size_t szOutputCount = 1;
 
 - 头文件必须自包含（单独编译它应通过）。
 - 禁止在**头文件**中 `using namespace`；.cpp 中尽量避免，函数内 using 可接受。
-- 内联函数只在小型（≤10 行）且热点场景使用。
+- 内联函数只在小型（≤10 行）且热点场景使用。例外：只有头文件的模块（`src/core`、`src/preprocess`）类整体写在头文件里，成员函数和函数模板隐式 inline，不受行数限制。
 - 前向声明可用但不要滥用（能用 include 就 include，除非明确为了减编译依赖）。
 
 ## 5. 类与结构体
@@ -102,10 +104,11 @@ public:
   ModelDeployImpTensorRT(const ModelDeployImpTensorRT&) = delete;
   ModelDeployImpTensorRT& operator=(const ModelDeployImpTensorRT&) = delete;
 
-  void LoadModel(const std::string& model_path) override;
+  void LoadModel(const std::string& model_path,
+                 const std::vector<std::vector<int64_t>>& input_shapes) override;
 
 private:
-  bool InitInferenceResources();               // 私有方法在前
+  void InitInferenceResources(nvinfer1::ICudaEngine& engine);   // 私有方法在前
   // ... 成员函数 ...
 
   std::shared_ptr<nvinfer1::ILogger> m_logger;  // 数据成员最后
@@ -213,7 +216,7 @@ void Inference() {
 }
 
 // ✅ 成员资源初始化一次
-bool ModelDeployImpTensorRT::InitInferenceResources() { /* 一次性创建 */ }
+void ModelDeployImpTensorRT::InitInferenceResources(nvinfer1::ICudaEngine& engine) { /* 一次性创建 */ }
 ```
 
 ### 9.3 主机-设备传输
@@ -229,7 +232,8 @@ bool ModelDeployImpTensorRT::InitInferenceResources() { /* 一次性创建 */ }
 
 ### 9.5 TensorRT
 
-- 引擎必须**落盘缓存**（`deserialize` 命中则跳过 build），缓存失效（TRT 版本/显卡/ONNX 变更）时自动重建覆盖。
+- engine 落盘缓存暂不提供（2026-12-10 移除）：`LoadModel` 每次从 onnx 构建，engine 只在内存里。加载 / 保存 engine 是 TensorRT 专属能力，不放进后端通用接口；等上线需要缩短启动时间或接入第二个后端时再加，届时缓存文件名、失效判断和重建仍放应用层。
+- 优化 profile 只建固定 shape（kMIN = kOPT = kMAX）：ONNX 输入带动态维度时，`LoadModel` 必须传 `input_shapes`。
 - 优化 profile 的 shape 范围收窄到真实业务范围；禁止全维度 1→2048 这类范围（会触发 conv 回退 generic 核，慢约 50 倍，且 builder 无告警）。
 - 所有 TRT 日志走统一的 `MyLogger`。
 
@@ -278,7 +282,7 @@ bool InitInferenceResources()
 
 - **clang-format**：仓库提供 `.clang-format`（Google 基础 + 行宽 100），新代码提交前格式化；对存量 tab 文件运行会产生大 diff，择机统一。
 - **clang-tidy / cpplint**：建议后续接入 CI，初版不强制。
-- 构建：目标名见 README 目录树（`llmdeploy_core`、`llmdeploy_deploy` 两个共享库，`ModelDeployTensorRT` 主程序，`LLMDeployTests` 单测）；新源文件加进所在目录的 `CMakeLists.txt`；CUDA 源文件（.cu）需 `project(... CXX CUDA)`。
+- 构建：目标名见 README 目录树（`llmdeploy_deploy` 共享库、`ModelDeployTensorRT` 主程序、`LLMDeployTests` 单测）；`src/core`、`src/preprocess` 只有头文件，没有 CMake 目标，用到它们的目标把 `src` 加进头文件路径即可（`src/preprocess` 另需 OpenCV）；新源文件加进所在目录的 `CMakeLists.txt`；CUDA 源文件（.cu）需 `project(... CXX CUDA)`。
 
 ## 13. Code Review 自检清单
 

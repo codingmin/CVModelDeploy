@@ -1,9 +1,9 @@
 #include "deploy/ModelDeployImpTensorRT.h"
 
-#include <cctype>
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
-#include <fstream>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -19,88 +19,129 @@ namespace deploy {
 
 namespace {
 
-std::string GetGpuTag() {
-  int device = 0;
-  if (cudaGetDevice(&device) != cudaSuccess) {
-    return "gpu_unknown";
-  }
-  cudaDeviceProp prop{};
-  if (cudaGetDeviceProperties(&prop, device) != cudaSuccess) {
-    return "gpu_unknown";
-  }
-  std::string name = prop.name;
-  for (char& c : name) {
-    if (!std::isalnum(static_cast<unsigned char>(c))) {
-      c = '_';
+constexpr size_t kWorkspaceBytes = 1ULL << 30;
+
+std::string Describe(const nvinfer1::Dims& dims) {
+  return ToString(std::vector<int64_t>(dims.d, dims.d + dims.nbDims));
+}
+
+bool HasDynamicDim(const nvinfer1::Dims& dims) {
+  for (int i = 0; i < dims.nbDims; ++i) {
+    if (dims.d[i] <= 0) {
+      return true;
     }
   }
-  return name + "_sm" + std::to_string(prop.major) + std::to_string(prop.minor);
+  return false;
 }
 
-std::string MakeEngineFilePath(const std::string& model_path) {
-  size_t dot_pos = model_path.find_last_of('.');
-  std::string base = (dot_pos == std::string::npos) ? model_path : model_path.substr(0, dot_pos);
-  return base + "." + GetGpuTag() + ".trt" + std::to_string(NV_TENSORRT_MAJOR) + "." +
-         std::to_string(NV_TENSORRT_MINOR) + ".engine";
-}
-
-}
-
-void ModelDeployImpTensorRT::Init(const DeploySettings& settings) {
-  if (settings.platform != Platform::kGpu) {
-    throw std::invalid_argument("ModelDeployImpTensorRT::Init: only Platform::kGpu is supported");
+DType ToDType(nvinfer1::DataType dtype, const std::string& tensor_name) {
+  switch (dtype) {
+    case nvinfer1::DataType::kFLOAT:
+      return DType::kF32;
+    case nvinfer1::DataType::kHALF:
+      return DType::kF16;
+    case nvinfer1::DataType::kINT8:
+      return DType::kI8;
+    case nvinfer1::DataType::kINT32:
+      return DType::kI32;
+    case nvinfer1::DataType::kINT64:
+      return DType::kI64;
+    case nvinfer1::DataType::kBOOL:
+      return DType::kBool;
+    default:
+      break;
   }
-  int device_count = 0;
-  LLMDEPLOY_CUDA_CHECK(cudaGetDeviceCount(&device_count));
-  if (settings.device_id < 0 || settings.device_id >= device_count) {
-    throw std::invalid_argument("ModelDeployImpTensorRT::Init: device_id " +
-                                std::to_string(settings.device_id) +
-                                " out of range, device count " + std::to_string(device_count));
-  }
-  m_device_id = settings.device_id;
+  throw std::runtime_error("ModelDeployImpTensorRT: unsupported dtype of io tensor " + tensor_name);
 }
 
-void ModelDeployImpTensorRT::LoadModel(const std::string& model_path) {
-  if (m_is_engine_built) {
+void CheckInput(const TensorInfo& info, const TensorView& view) {
+  if (view.data == nullptr) {
+    throw std::runtime_error("ModelDeployImpTensorRT::Inference: input \"" + info.name +
+                             "\" has null data");
+  }
+  if (view.dtype != info.dtype) {
+    throw std::runtime_error("ModelDeployImpTensorRT::Inference: input \"" + info.name +
+                             "\" dtype mismatch: expect " + ToString(info.dtype) + ", got " +
+                             ToString(view.dtype));
+  }
+  if (view.shape != info.shape) {
+    throw std::runtime_error("ModelDeployImpTensorRT::Inference: input \"" + info.name +
+                             "\" shape mismatch: expect " + ToString(info.shape) + ", got " +
+                             ToString(view.shape));
+  }
+}
+
+nvinfer1::Dims ResolveDims(const nvinfer1::Dims& onnx_dims, const std::vector<int64_t>& shape,
+                           const std::string& input_name) {
+  if (shape.size() != static_cast<size_t>(std::max(onnx_dims.nbDims, 0))) {
+    throw std::runtime_error("ModelDeployImpTensorRT::LoadModel: input " + input_name + " has " +
+                             std::to_string(onnx_dims.nbDims) + " dims, got shape " +
+                             ToString(shape));
+  }
+  nvinfer1::Dims dims = onnx_dims;
+  for (int32_t d = 0; d < onnx_dims.nbDims; ++d) {
+    if (shape[d] < 1) {
+      throw std::runtime_error("ModelDeployImpTensorRT::LoadModel: dim " + std::to_string(d) +
+                               " of input " + input_name + " must be >= 1, got " +
+                               std::to_string(shape[d]));
+    }
+    if (onnx_dims.d[d] >= 1 && onnx_dims.d[d] != shape[d]) {
+      throw std::runtime_error("ModelDeployImpTensorRT::LoadModel: dim " + std::to_string(d) +
+                               " of input " + input_name + " is fixed to " +
+                               std::to_string(onnx_dims.d[d]) + " by the onnx file, got " +
+                               std::to_string(shape[d]));
+    }
+    dims.d[d] = static_cast<int32_t>(shape[d]);
+  }
+  return dims;
+}
+
+nvinfer1::IOptimizationProfile* MakeFixedProfile(
+    nvinfer1::IBuilder& builder, const nvinfer1::INetworkDefinition& network,
+    const std::vector<std::vector<int64_t>>& input_shapes) {
+  nvinfer1::IOptimizationProfile* profile = builder.createOptimizationProfile();
+  if (!profile) {
+    throw std::runtime_error(
+        "ModelDeployImpTensorRT::LoadModel: Failed to create TensorRT optimization profile");
+  }
+  const int32_t input_count = network.getNbInputs();
+  if (!input_shapes.empty() && static_cast<int32_t>(input_shapes.size()) != input_count) {
+    throw std::runtime_error("ModelDeployImpTensorRT::LoadModel: input_shapes has " +
+                             std::to_string(input_shapes.size()) + " entries but the model has " +
+                             std::to_string(input_count) + " inputs");
+  }
+  for (int32_t i = 0; i < input_count; ++i) {
+    const nvinfer1::ITensor* input = network.getInput(i);
+    const std::string input_name = input->getName();
+    const nvinfer1::Dims onnx_dims = input->getDimensions();
+    nvinfer1::Dims dims = onnx_dims;
+    if (!input_shapes.empty()) {
+      dims = ResolveDims(onnx_dims, input_shapes[i], input_name);
+    }
+    if (HasDynamicDim(dims)) {
+      throw std::runtime_error("ModelDeployImpTensorRT::LoadModel: dynamic input " + input_name +
+                               " " + Describe(dims) + " needs input_shapes, e.g. LoadModel(path, " +
+                               "{{1, 3, 224, 224}})");
+    }
+    if (!profile->setDimensions(input_name.c_str(), nvinfer1::OptProfileSelector::kMIN, dims) ||
+        !profile->setDimensions(input_name.c_str(), nvinfer1::OptProfileSelector::kOPT, dims) ||
+        !profile->setDimensions(input_name.c_str(), nvinfer1::OptProfileSelector::kMAX, dims)) {
+      throw std::runtime_error(
+          "ModelDeployImpTensorRT::LoadModel: Failed to set profile of input " + input_name);
+    }
+  }
+  return profile;
+}
+
+}
+
+void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
+                                       const std::vector<std::vector<int64_t>>& input_shapes) {
+  if (m_engine) {
     return;
   }
-  if (m_device_id < 0) {
-    throw std::logic_error("ModelDeployImpTensorRT::LoadModel: call Init first");
-  }
-  LLMDEPLOY_CUDA_CHECK(cudaSetDevice(m_device_id));
-  m_runtime.reset(nvinfer1::createInferRuntime(*m_logger));
-  if (!m_runtime) {
-    throw std::runtime_error(
-        "ModelDeployImpTensorRT::LoadModel: Failed to create TensorRT runtime");
-  }
-
-  std::string engine_path = MakeEngineFilePath(model_path);
-  std::ifstream fin(engine_path, std::ios::binary);
-  if (fin) {
-    fin.seekg(0, std::ios::end);
-    const std::streamsize file_size = static_cast<std::streamsize>(fin.tellg());
-    fin.seekg(0, std::ios::beg);
-    m_engine_file.resize(static_cast<size_t>(file_size));
-    fin.read(m_engine_file.data(), file_size);
-    m_engine.reset(m_runtime->deserializeCudaEngine(m_engine_file.data(), m_engine_file.size()));
-    m_engine_file.clear();
-    m_engine_file.shrink_to_fit();
-    if (m_engine) {
-      std::cout << "[ModelDeployImpTensorRT] loaded engine from cache: " << engine_path
-                << std::endl;
-      if (!InitInferenceResources()) {
-        throw std::runtime_error(
-            "ModelDeployImpTensorRT::LoadModel: Failed to init inference resources");
-      }
-      m_is_engine_built = true;
-      Warmup();
-      return;
-    }
-    std::cout << "[ModelDeployImpTensorRT] engine cache invalid, rebuilding: " << engine_path
-              << std::endl;
-    m_engine_file.clear();
-    m_engine.reset();
-  }
+  LLMDEPLOY_CUDA_CHECK(cudaGetDevice(&m_device_id));
+  CreateRuntime();
 
   std::unique_ptr<nvinfer1::IBuilder> builder{nvinfer1::createInferBuilder(*m_logger)};
   if (!builder) {
@@ -117,7 +158,6 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path) {
   }
 
   std::unique_ptr<nvonnxparser::IParser> parser{nvonnxparser::createParser(*network, *m_logger)};
-
   if (!parser->parseFromFile(model_path.c_str(),
                              static_cast<int>(nvinfer1::ILogger::Severity::kWARNING))) {
     throw std::runtime_error("ModelDeployImpTensorRT::LoadModel: Failed to parse ONNX file: " +
@@ -129,22 +169,11 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path) {
     throw std::runtime_error(
         "ModelDeployImpTensorRT::LoadModel: Failed to create TensorRT builder config");
   }
-  const long long kOneGB = 1LL << 30;
-  config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, kOneGB);
-
-  nvinfer1::IOptimizationProfile* profile = builder->createOptimizationProfile();
-  if (!profile) {
-    throw std::runtime_error(
-        "ModelDeployImpTensorRT::LoadModel: Failed to create TensorRT optimization profile");
+  config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, kWorkspaceBytes);
+  nvinfer1::IOptimizationProfile* profile = MakeFixedProfile(*builder, *network, input_shapes);
+  if (config->addOptimizationProfile(profile) < 0) {
+    throw std::runtime_error("ModelDeployImpTensorRT::LoadModel: Failed to add profile");
   }
-  const nvinfer1::Dims fixed_dims{4, {1, kChannelNum, kTargetH, kTargetW}};
-  profile->setDimensions(network->getInput(0)->getName(), nvinfer1::OptProfileSelector::kMIN,
-                         fixed_dims);
-  profile->setDimensions(network->getInput(0)->getName(), nvinfer1::OptProfileSelector::kOPT,
-                         fixed_dims);
-  profile->setDimensions(network->getInput(0)->getName(), nvinfer1::OptProfileSelector::kMAX,
-                         fixed_dims);
-  config->addOptimizationProfile(profile);
 
   std::unique_ptr<nvinfer1::IHostMemory> serialized{
       builder->buildSerializedNetwork(*network, *config)};
@@ -152,100 +181,145 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path) {
     throw std::runtime_error(
         "ModelDeployImpTensorRT::LoadModel: Failed to build serialized network");
   }
-  m_engine_file.assign(static_cast<const char*>(serialized->data()),
-                       static_cast<const char*>(serialized->data()) + serialized->size());
 
-  std::ofstream fout(engine_path, std::ios::binary);
-  if (fout &&
-      fout.write(m_engine_file.data(), static_cast<std::streamsize>(m_engine_file.size()))) {
-    std::cout << "[ModelDeployImpTensorRT] engine saved to: " << engine_path << std::endl;
-  } else {
-    std::cout << "[ModelDeployImpTensorRT] warning: failed to write engine file: " << engine_path
-              << std::endl;
-  }
+  std::shared_ptr<nvinfer1::ICudaEngine> engine{
+      m_runtime->deserializeCudaEngine(serialized->data(), serialized->size())};
+  SetEngine(std::move(engine), "LoadModel: " + model_path);
+}
 
-  m_engine.reset(m_runtime->deserializeCudaEngine(m_engine_file.data(), m_engine_file.size()));
-  m_engine_file.clear();
-  m_engine_file.shrink_to_fit();
-  if (!InitInferenceResources()) {
-    throw std::runtime_error(
-        "ModelDeployImpTensorRT::LoadModel: Failed to init inference resources");
+std::vector<TensorInfo> ModelDeployImpTensorRT::InputInfos() const {
+  RequireLoaded("InputInfos");
+  std::vector<TensorInfo> infos;
+  infos.reserve(m_inputs.size());
+  for (const Binding& binding : m_inputs) {
+    infos.push_back(binding.info);
   }
-  m_is_engine_built = true;
-  Warmup();
+  return infos;
+}
+
+std::vector<TensorInfo> ModelDeployImpTensorRT::OutputInfos() const {
+  RequireLoaded("OutputInfos");
+  std::vector<TensorInfo> infos;
+  infos.reserve(m_outputs.size());
+  for (const Binding& binding : m_outputs) {
+    infos.push_back(binding.info);
+  }
+  return infos;
 }
 
 ModelDeployImpTensorRT::~ModelDeployImpTensorRT() {
-  if (m_p_input) {
-    cudaFreeHost(m_p_input);
-  }
-  if (m_p_output) {
-    cudaFreeHost(m_p_output);
-  }
-  if (m_d_input) {
-    cudaFree(m_d_input);
-  }
-  if (m_d_output) {
-    cudaFree(m_d_output);
-  }
+  ReleaseBindings(m_inputs);
+  ReleaseBindings(m_outputs);
   if (m_stream) {
     cudaStreamDestroy(m_stream);
   }
 }
 
-bool ModelDeployImpTensorRT::InitInferenceResources() {
-  m_context.reset(m_engine->createExecutionContext());
-  if (!m_context) {
-    return false;
+void ModelDeployImpTensorRT::CreateRuntime() {
+  m_runtime.reset(nvinfer1::createInferRuntime(*m_logger));
+  if (!m_runtime) {
+    throw std::runtime_error("ModelDeployImpTensorRT: Failed to create TensorRT runtime");
+  }
+}
+
+void ModelDeployImpTensorRT::SetEngine(std::shared_ptr<nvinfer1::ICudaEngine> engine,
+                                       const std::string& context) {
+  if (!engine) {
+    throw std::runtime_error("ModelDeployImpTensorRT::" + context +
+                             ": Failed to deserialize CUDA engine");
+  }
+  InitInferenceResources(*engine);
+  m_engine = std::move(engine);
+  for (const Binding& binding : m_inputs) {
+    std::cout << "[ModelDeployImpTensorRT] " << context << ": input \"" << binding.info.name
+              << "\" " << ToString(binding.info.dtype) << " " << ToString(binding.info.shape)
+              << std::endl;
+  }
+  for (const Binding& binding : m_outputs) {
+    std::cout << "[ModelDeployImpTensorRT] " << context << ": output \"" << binding.info.name
+              << "\" " << ToString(binding.info.dtype) << " " << ToString(binding.info.shape)
+              << std::endl;
+  }
+  Warmup();
+}
+
+void ModelDeployImpTensorRT::InitInferenceResources(nvinfer1::ICudaEngine& engine) {
+  std::unique_ptr<nvinfer1::IExecutionContext> context{engine.createExecutionContext()};
+  if (!context) {
+    throw std::runtime_error("ModelDeployImpTensorRT: Failed to create execution context");
   }
 
-  char const* const input_name = m_engine->getIOTensorName(0);
-  char const* const output_name = m_engine->getIOTensorName(1);
-  const nvinfer1::Dims input_dims = m_context->getTensorShape(input_name);
-  const nvinfer1::Dims output_dims = m_context->getTensorShape(output_name);
-  if (input_dims.nbDims <= 0 || output_dims.nbDims <= 0) {
-    return false;
+  std::vector<Binding> inputs;
+  std::vector<Binding> outputs;
+  try {
+    const int32_t tensor_count = engine.getNbIOTensors();
+    for (int32_t i = 0; i < tensor_count; ++i) {
+      const char* tensor_name = engine.getIOTensorName(i);
+      if (tensor_name == nullptr) {
+        throw std::runtime_error("ModelDeployImpTensorRT: Failed to get io tensor " +
+                                 std::to_string(i));
+      }
+      Binding binding;
+      binding.info.name = tensor_name;
+      binding.info.dtype = ToDType(engine.getTensorDataType(tensor_name), binding.info.name);
+      const nvinfer1::Dims dims = context->getTensorShape(tensor_name);
+      if (HasDynamicDim(dims)) {
+        throw std::runtime_error("ModelDeployImpTensorRT: dynamic shape is not supported: " +
+                                 binding.info.name + " " + Describe(dims));
+      }
+      binding.info.shape.assign(dims.d, dims.d + dims.nbDims);
+      binding.count = NumElements(binding.info.shape);
+      const size_t bytes = binding.count * SizeOf(binding.info.dtype);
+      const bool is_input = engine.getTensorIOMode(tensor_name) == nvinfer1::TensorIOMode::kINPUT;
+      std::vector<Binding>& side = is_input ? inputs : outputs;
+      side.push_back(std::move(binding));
+      LLMDEPLOY_CUDA_CHECK(cudaMalloc(&side.back().device, bytes));
+      LLMDEPLOY_CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&side.back().host), bytes));
+      if (!context->setTensorAddress(tensor_name, side.back().device)) {
+        throw std::runtime_error("ModelDeployImpTensorRT: Failed to bind device buffer of " +
+                                 side.back().info.name);
+      }
+    }
+    LLMDEPLOY_CUDA_CHECK(cudaStreamCreate(&m_stream));
+  } catch (...) {
+    ReleaseBindings(inputs);
+    ReleaseBindings(outputs);
+    throw;
   }
-  m_input_count = 1;
-  for (int32_t i = 0; i < input_dims.nbDims; ++i) {
-    m_input_count *= input_dims.d[i];
-  }
-  m_output_count = 1;
-  for (int32_t i = 0; i < output_dims.nbDims; ++i) {
-    m_output_count *= output_dims.d[i];
-  }
+  m_context = std::move(context);
+  m_inputs = std::move(inputs);
+  m_outputs = std::move(outputs);
+}
 
-  if (cudaStreamCreate(&m_stream) != cudaSuccess) {
-    return false;
+void ModelDeployImpTensorRT::ReleaseBindings(std::vector<Binding>& bindings) {
+  for (Binding& binding : bindings) {
+    if (binding.device) {
+      cudaFree(binding.device);
+    }
+    if (binding.host) {
+      cudaFreeHost(binding.host);
+    }
   }
-  if (cudaMalloc(&m_d_input, m_input_count * sizeof(float)) != cudaSuccess) {
-    return false;
-  }
-  if (cudaMalloc(&m_d_output, m_output_count * sizeof(float)) != cudaSuccess) {
-    return false;
-  }
-  if (cudaMallocHost(reinterpret_cast<void**>(&m_p_input), m_input_count * sizeof(float)) !=
-      cudaSuccess) {
-    return false;
-  }
-  if (cudaMallocHost(reinterpret_cast<void**>(&m_p_output), m_output_count * sizeof(float)) !=
-      cudaSuccess) {
-    return false;
-  }
+  bindings.clear();
+}
 
-  if (!m_context->setTensorAddress(input_name, m_d_input) ||
-      !m_context->setTensorAddress(output_name, m_d_output)) {
-    return false;
+void ModelDeployImpTensorRT::RequireLoaded(const std::string& context) const {
+  if (!m_engine || !m_context) {
+    throw std::runtime_error("ModelDeployImpTensorRT::" + context + ": engine is not built yet");
   }
-  return true;
 }
 
 void ModelDeployImpTensorRT::Warmup() {
-  const std::vector<float> warmup_input(m_input_count, 0.0f);
+  std::vector<TensorView> inputs;
+  inputs.reserve(m_inputs.size());
+  for (const Binding& binding : m_inputs) {
+    std::memset(binding.host, 0, binding.count * SizeOf(binding.info.dtype));
+    inputs.push_back({binding.info.dtype, binding.info.shape, binding.host});
+  }
 
   const auto start_time = std::chrono::steady_clock::now();
   for (int i = 0; i < kWarmupRuns; ++i) {
-    Inference(warmup_input);
+    (void)Inference(inputs);
   }
   const double elapsed_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_time)
@@ -254,10 +328,8 @@ void ModelDeployImpTensorRT::Warmup() {
             << " ms" << std::endl;
 }
 
-std::vector<float> ModelDeployImpTensorRT::Inference(const std::vector<float>& input_image) {
-  if (!m_is_engine_built || !m_context) {
-    throw std::runtime_error("ModelDeployImpTensorRT::Inference: engine is not built yet");
-  }
+std::vector<Tensor> ModelDeployImpTensorRT::Inference(std::vector<TensorView> inputs) {
+  RequireLoaded("Inference");
   int current_device_id = 0;
   LLMDEPLOY_CUDA_CHECK(cudaGetDevice(&current_device_id));
   if (current_device_id != m_device_id) {
@@ -265,23 +337,43 @@ std::vector<float> ModelDeployImpTensorRT::Inference(const std::vector<float>& i
                              std::to_string(m_device_id) + ", current " +
                              std::to_string(current_device_id));
   }
-  if (input_image.size() != m_input_count) {
-    throw std::runtime_error("ModelDeployImpTensorRT::Inference: input size mismatch: expect " +
-                             std::to_string(m_input_count));
+  if (inputs.size() != m_inputs.size()) {
+    throw std::runtime_error("ModelDeployImpTensorRT::Inference: input count mismatch: expect " +
+                             std::to_string(m_inputs.size()) + ", got " +
+                             std::to_string(inputs.size()));
+  }
+  for (size_t i = 0; i < m_inputs.size(); ++i) {
+    CheckInput(m_inputs[i].info, inputs[i]);
   }
 
-  std::copy(input_image.begin(), input_image.end(), m_p_input);
-  LLMDEPLOY_CUDA_CHECK(cudaMemcpyAsync(m_d_input, m_p_input, m_input_count * sizeof(float),
-                                       cudaMemcpyHostToDevice, m_stream));
-
+  for (size_t i = 0; i < m_inputs.size(); ++i) {
+    const Binding& binding = m_inputs[i];
+    const size_t bytes = binding.count * SizeOf(binding.info.dtype);
+    std::memcpy(binding.host, inputs[i].data, bytes);
+    LLMDEPLOY_CUDA_CHECK(
+        cudaMemcpyAsync(binding.device, binding.host, bytes, cudaMemcpyHostToDevice, m_stream));
+  }
   if (!m_context->enqueueV3(m_stream)) {
     throw std::runtime_error("ModelDeployImpTensorRT::Inference: enqueueV3 failed");
   }
-
-  LLMDEPLOY_CUDA_CHECK(cudaMemcpyAsync(m_p_output, m_d_output, m_output_count * sizeof(float),
-                                       cudaMemcpyDeviceToHost, m_stream));
+  for (const Binding& binding : m_outputs) {
+    const size_t bytes = binding.count * SizeOf(binding.info.dtype);
+    LLMDEPLOY_CUDA_CHECK(
+        cudaMemcpyAsync(binding.host, binding.device, bytes, cudaMemcpyDeviceToHost, m_stream));
+  }
   LLMDEPLOY_CUDA_CHECK(cudaStreamSynchronize(m_stream));
-  return std::vector<float>(m_p_output, m_p_output + m_output_count);
+
+  std::vector<Tensor> outputs;
+  outputs.reserve(m_outputs.size());
+  for (const Binding& binding : m_outputs) {
+    const size_t bytes = binding.count * SizeOf(binding.info.dtype);
+    Tensor tensor;
+    tensor.dtype = binding.info.dtype;
+    tensor.shape = binding.info.shape;
+    tensor.data.assign(binding.host, binding.host + bytes);
+    outputs.push_back(std::move(tensor));
+  }
+  return outputs;
 }
 
 }

@@ -2,21 +2,20 @@
 #define LLMDEPLOY_PIPE_PRODUCER_H_
 
 #include <cstddef>
-#include <future>
 #include <optional>
 #include <utility>
-#include <vector>
 
-#include "core/BoundedQueue.h"
-#include "core/ThreadPool.h"
+#include "core/BoundedQueue.hpp"
+#include "core/ThreadPool.hpp"
 
 namespace deploy {
 
 template <class T, class Queue = BoundedQueue<T>>
 class PipeProducer {
  public:
-  PipeProducer(Queue& out, size_t workers);
-  ~PipeProducer();
+  PipeProducer(Queue& out, size_t workers) : m_out(out), m_pool(workers) {}
+
+  ~PipeProducer() { m_out.Close(); }
 
   PipeProducer(const PipeProducer&) = delete;
   PipeProducer& operator=(const PipeProducer&) = delete;
@@ -25,26 +24,36 @@ class PipeProducer {
 
   template <class F>
   void Submit(F&& make_item) {
-    m_futures.push_back(m_pool.Submit([this, make_item = std::forward<F>(make_item)]() mutable {
+    m_pool.Submit([this, make_item = std::forward<F>(make_item)]() mutable {
       if (IsOutputClosed()) {
         return;
       }
       PushItem(make_item());
-    }));
+    });
   }
 
-  void WaitAll();
+  void WaitStop() {
+    try {
+      m_pool.WaitStop();
+    } catch (...) {
+      m_out.Close();
+      throw;
+    }
+    m_out.Close();
+  }
 
  private:
-  bool IsOutputClosed() const;
-  void PushItem(std::optional<T> item);
+  bool IsOutputClosed() const { return m_out.IsClosed(); }
+
+  void PushItem(std::optional<T> item) {
+    if (item) {
+      m_out.Push(std::move(*item));
+    }
+  }
 
   Queue& m_out;
   ThreadPool m_pool;
-  std::vector<std::future<void>> m_futures;
 };
-
-extern template class PipeProducer<std::vector<float>>;
 
 }
 

@@ -1,10 +1,11 @@
 #ifndef LLMDEPLOY_MODEL_DEPLOY_IMP_BASE_H_
 #define LLMDEPLOY_MODEL_DEPLOY_IMP_BASE_H_
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
-#include "deploy/ModelDeploy.h"
+#include "deploy/Tensor.h"
 
 namespace deploy {
 
@@ -18,11 +19,12 @@ class ModelDeployImpBase {
   ModelDeployImpBase(ModelDeployImpBase&&) = delete;
   ModelDeployImpBase& operator=(ModelDeployImpBase&&) = delete;
 
-  virtual void Init(const DeploySettings& settings);
+  virtual void LoadModel(const std::string& model_path,
+                         const std::vector<std::vector<int64_t>>& input_shapes) = 0;
+  virtual std::vector<TensorInfo> InputInfos() const = 0;
+  virtual std::vector<TensorInfo> OutputInfos() const = 0;
 
-  virtual void LoadModel(const std::string& model_path) = 0;
-
-  virtual std::vector<float> Inference(const std::vector<float>& input_image) = 0;
+  virtual std::vector<Tensor> Inference(std::vector<TensorView> inputs) = 0;
 };
 
 }

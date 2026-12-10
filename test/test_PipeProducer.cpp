@@ -1,4 +1,4 @@
-#include "core/PipeProducer.h"
+#include "core/PipeProducer.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -11,8 +11,6 @@
 #include <vector>
 
 #include <gtest/gtest.h>
-
-#include "core_template_definitions.h"
 
 namespace {
 
@@ -61,7 +59,7 @@ TEST(PipeProducerTest, AllItemsReachPipe) {
     for (int i = 0; i < 200; ++i) {
       producer.Submit([i]() -> std::optional<int> { return i; });
     }
-    producer.WaitAll();
+    producer.WaitStop();
   }
   const std::set<int> items = Drain(pipe);
   ASSERT_EQ(items.size(), 200u);
@@ -81,7 +79,7 @@ TEST(PipeProducerTest, NulloptItemIsSkipped) {
         return i;
       });
     }
-    producer.WaitAll();
+    producer.WaitStop();
   }
   const std::set<int> items = Drain(pipe);
   ASSERT_EQ(items.size(), 10u);
@@ -89,21 +87,29 @@ TEST(PipeProducerTest, NulloptItemIsSkipped) {
   EXPECT_EQ(items.count(1), 1u);
 }
 
-TEST(PipeProducerTest, WaitAllClosesPipe) {
+TEST(PipeProducerTest, WaitStopClosesPipe) {
   deploy::BoundedQueue<int> pipe(4);
   deploy::PipeProducer<int> producer(pipe, 1);
   EXPECT_FALSE(pipe.IsClosed());
   producer.Submit([]() -> std::optional<int> { return 1; });
-  producer.WaitAll();
+  producer.WaitStop();
   EXPECT_TRUE(pipe.IsClosed());
 }
 
-TEST(PipeProducerTest, ItemExceptionRethrownByWaitAll) {
+TEST(PipeProducerTest, ItemExceptionRethrownByWaitStop) {
   deploy::BoundedQueue<int> pipe(256);
   deploy::PipeProducer<int> producer(pipe, 2);
   producer.Submit([]() -> std::optional<int> { throw std::runtime_error("boom"); });
-  EXPECT_THROW(producer.WaitAll(), std::runtime_error);
+  EXPECT_THROW(producer.WaitStop(), std::runtime_error);
   EXPECT_TRUE(pipe.IsClosed());
+  EXPECT_NO_THROW(producer.WaitStop());
+}
+
+TEST(PipeProducerTest, SubmitAfterWaitStopThrows) {
+  deploy::BoundedQueue<int> pipe(4);
+  deploy::PipeProducer<int> producer(pipe, 1);
+  producer.WaitStop();
+  EXPECT_THROW(producer.Submit([]() -> std::optional<int> { return 1; }), std::logic_error);
 }
 
 TEST(PipeProducerTest, FirstSubmittedFailureIsRethrown) {
@@ -113,8 +119,8 @@ TEST(PipeProducerTest, FirstSubmittedFailureIsRethrown) {
   producer.Submit([]() -> std::optional<int> { throw std::runtime_error("first"); });
   producer.Submit([]() -> std::optional<int> { throw std::runtime_error("second"); });
   try {
-    producer.WaitAll();
-    FAIL() << "WaitAll should rethrow";
+    producer.WaitStop();
+    FAIL() << "WaitStop should rethrow";
   } catch (const std::runtime_error& e) {
     EXPECT_STREQ(e.what(), "first");
   }
@@ -127,7 +133,7 @@ TEST(PipeProducerTest, OtherItemsStillDeliveredWhenOneFails) {
     producer.Submit([i]() -> std::optional<int> { return i; });
   }
   producer.Submit([]() -> std::optional<int> { throw std::runtime_error("boom"); });
-  EXPECT_THROW(producer.WaitAll(), std::runtime_error);
+  EXPECT_THROW(producer.WaitStop(), std::runtime_error);
   EXPECT_EQ(Drain(pipe).size(), 50u);
 }
 
@@ -142,7 +148,7 @@ TEST(PipeProducerTest, TasksSkippedWhenPipeAlreadyClosed) {
       return 1;
     });
   }
-  producer.WaitAll();
+  producer.WaitStop();
   EXPECT_EQ(made.load(), 0);
 }
 
@@ -199,7 +205,7 @@ TEST(PipeProducerTest, CustomQueueTypeIsAccepted) {
     for (int i = 0; i < 50; ++i) {
       producer.Submit([i]() -> std::optional<int> { return i; });
     }
-    producer.WaitAll();
+    producer.WaitStop();
   }
   EXPECT_EQ(pipe.Items().size(), 50u);
   EXPECT_TRUE(pipe.IsClosed());
@@ -213,7 +219,7 @@ TEST(PipeProducerTest, CustomQueueTypeSkipsTasksAfterClose) {
     for (int i = 0; i < 16; ++i) {
       producer.Submit([i]() -> std::optional<int> { return i; });
     }
-    producer.WaitAll();
+    producer.WaitStop();
   }
   EXPECT_TRUE(pipe.Items().empty());
 }
