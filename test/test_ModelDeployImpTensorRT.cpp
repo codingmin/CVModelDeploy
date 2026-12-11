@@ -16,15 +16,17 @@
 
 #include <gtest/gtest.h>
 
-#include "common/CommonDefine.h"
+#include "common/ImagenetLabels.h"
 #include "core/InferPipeline.hpp"
-#include "preprocess/ImagePreprocess.hpp"
+#include "preprocess/ImagePreprocess.h"
 
 namespace {
 
 constexpr int kBatchCount = 32;
 constexpr int kWorkers = 8;
 constexpr size_t kQueueCap = 16;
+constexpr int kTargetH = 224;
+constexpr int kTargetW = 224;
 const std::vector<std::vector<int64_t>> kInputShapes = {{1, 3, kTargetH, kTargetW}};
 const char* const kSkipMessage =
     "set LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
@@ -107,7 +109,7 @@ void PrintBatchThroughput(const std::string& tag, int frame_count, double ms) {
             << frame_count * 1000.0 / ms << " img/s)" << std::endl;
 }
 
-TEST(ModelDeployTensorRTTest, LocalImageRepeatedInference) {
+TEST(ModelDeployImpTensorRTTest, LocalImageRepeatedInference) {
   auto model = GetOrLoadModel();
   if (!model) {
     GTEST_SKIP() << kSkipMessage;
@@ -139,7 +141,7 @@ TEST(ModelDeployTensorRTTest, LocalImageRepeatedInference) {
             << " runs" << std::endl;
 }
 
-TEST(ModelDeployTensorRTTest, SerialBatch) {
+TEST(ModelDeployImpTensorRTTest, SerialBatch) {
   auto model = GetOrLoadModel();
   if (!model) {
     GTEST_SKIP() << kSkipMessage;
@@ -162,7 +164,7 @@ TEST(ModelDeployTensorRTTest, SerialBatch) {
   PrintBatchThroughput("Serial", kBatchCount, serial_ms);
 }
 
-TEST(ModelDeployTensorRTTest, PipelineBatch) {
+TEST(ModelDeployImpTensorRTTest, PipelineBatch) {
   auto model = GetOrLoadModel();
   if (!model) {
     GTEST_SKIP() << kSkipMessage;
@@ -211,7 +213,7 @@ TEST(ModelDeployTensorRTTest, PipelineBatch) {
   std::cout << "[Pipeline] " << ok_frames.load() << "/" << kBatchCount << " ok" << std::endl;
 }
 
-TEST(ModelDeployTensorRTTest, InferenceOnLoadGpuSucceeds) {
+TEST(ModelDeployImpTensorRTTest, InferenceOnLoadGpuSucceeds) {
   auto model = GetOrLoadModel();
   if (!model) {
     GTEST_SKIP() << kSkipMessage;
@@ -223,7 +225,7 @@ TEST(ModelDeployTensorRTTest, InferenceOnLoadGpuSucceeds) {
   EXPECT_NO_THROW((void)InferFloat(*model, LoadImageBlob(*model), ImageInput(*model).shape));
 }
 
-TEST(ModelDeployTensorRTTest, InferenceOnOtherGpuThrows) {
+TEST(ModelDeployImpTensorRTTest, InferenceOnOtherGpuThrows) {
   auto model = GetOrLoadModel();
   if (!model) {
     GTEST_SKIP() << kSkipMessage;
@@ -244,7 +246,7 @@ TEST(ModelDeployTensorRTTest, InferenceOnOtherGpuThrows) {
   EXPECT_NO_THROW((void)InferFloat(*model, blob, shape));
 }
 
-TEST(ModelDeployTensorRTTest, LoadModelRejectsBadCallsThenGoodPathSucceeds) {
+TEST(ModelDeployImpTensorRTTest, LoadModelRejectsBadCallsThenGoodPathSucceeds) {
   const char* model_path = GetModelPath();
   if (model_path == nullptr) {
     GTEST_SKIP() << kSkipMessage;
@@ -263,7 +265,7 @@ TEST(ModelDeployTensorRTTest, LoadModelRejectsBadCallsThenGoodPathSucceeds) {
   ExpectNear(InferFloat(model, LoadImageBlob(model), input.shape), logits);
 }
 
-TEST(ModelDeployTensorRTTest, LoadModelRejectsWrongShapeSpec) {
+TEST(ModelDeployImpTensorRTTest, LoadModelRejectsWrongShapeSpec) {
   const char* model_path = GetModelPath();
   if (model_path == nullptr) {
     GTEST_SKIP() << kSkipMessage;
@@ -280,7 +282,7 @@ TEST(ModelDeployTensorRTTest, LoadModelRejectsWrongShapeSpec) {
   }
 }
 
-TEST(ModelDeployTensorRTTest, InputInfosMatchEngineInput) {
+TEST(ModelDeployImpTensorRTTest, InputInfosMatchEngineInput) {
   auto model = GetOrLoadModel();
   if (!model) {
     GTEST_SKIP() << kSkipMessage;
@@ -293,7 +295,7 @@ TEST(ModelDeployTensorRTTest, InputInfosMatchEngineInput) {
   EXPECT_EQ(infos[0].shape, (std::vector<int64_t>{1, 3, kTargetH, kTargetW}));
 }
 
-TEST(ModelDeployTensorRTTest, OutputInfosMatchEngineOutput) {
+TEST(ModelDeployImpTensorRTTest, OutputInfosMatchEngineOutput) {
   auto model = GetOrLoadModel();
   if (!model) {
     GTEST_SKIP() << kSkipMessage;
@@ -306,7 +308,7 @@ TEST(ModelDeployTensorRTTest, OutputInfosMatchEngineOutput) {
   EXPECT_EQ(infos[0].shape, (std::vector<int64_t>{1, 1000}));
 }
 
-TEST(ModelDeployTensorRTTest, InferenceReturnsOutputTensor) {
+TEST(ModelDeployImpTensorRTTest, InferenceReturnsOutputTensor) {
   auto model = GetOrLoadModel();
   if (!model) {
     GTEST_SKIP() << kSkipMessage;
@@ -323,7 +325,7 @@ TEST(ModelDeployTensorRTTest, InferenceReturnsOutputTensor) {
   ExpectValidPrediction(deploy::FromTensor<float>(outputs[0]), "InferenceReturnsOutputTensor");
 }
 
-TEST(ModelDeployTensorRTTest, WrongInputCountThrows) {
+TEST(ModelDeployImpTensorRTTest, WrongInputCountThrows) {
   auto model = GetOrLoadModel();
   if (!model) {
     GTEST_SKIP() << kSkipMessage;
@@ -338,7 +340,7 @@ TEST(ModelDeployTensorRTTest, WrongInputCountThrows) {
   EXPECT_THROW((void)model->Inference(std::move(too_many)), std::runtime_error);
 }
 
-TEST(ModelDeployTensorRTTest, WrongShapeThrows) {
+TEST(ModelDeployImpTensorRTTest, WrongShapeThrows) {
   auto model = GetOrLoadModel();
   if (!model) {
     GTEST_SKIP() << kSkipMessage;
@@ -352,7 +354,7 @@ TEST(ModelDeployTensorRTTest, WrongShapeThrows) {
   EXPECT_THROW((void)model->Inference(std::vector<deploy::TensorView>{wrong}), std::runtime_error);
 }
 
-TEST(ModelDeployTensorRTTest, WrongDtypeThrows) {
+TEST(ModelDeployImpTensorRTTest, WrongDtypeThrows) {
   auto model = GetOrLoadModel();
   if (!model) {
     GTEST_SKIP() << kSkipMessage;
@@ -363,7 +365,7 @@ TEST(ModelDeployTensorRTTest, WrongDtypeThrows) {
   EXPECT_THROW((void)model->Inference(std::vector<deploy::TensorView>{wrong}), std::runtime_error);
 }
 
-TEST(ModelDeployTensorRTTest, NullDataThrows) {
+TEST(ModelDeployImpTensorRTTest, NullDataThrows) {
   auto model = GetOrLoadModel();
   if (!model) {
     GTEST_SKIP() << kSkipMessage;

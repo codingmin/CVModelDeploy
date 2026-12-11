@@ -6,13 +6,12 @@
 #include <stdexcept>
 #include <string>
 
-#define LLMDEPLOY_CUDA_CHECK(call)                                            \
-  do {                                                                        \
-    cudaError_t err__ = (call);                                               \
-    if (err__ != cudaSuccess) {                                               \
-      throw std::runtime_error(std::string(#call) + " failed: " +             \
-                               cudaGetErrorString(err__));                    \
-    }                                                                         \
+#define LLMDEPLOY_CUDA_CHECK(call)                                                            \
+  do {                                                                                        \
+    cudaError_t err__ = (call);                                                               \
+    if (err__ != cudaSuccess) {                                                               \
+      throw std::runtime_error(std::string(#call) + " failed: " + cudaGetErrorString(err__)); \
+    }                                                                                         \
   } while (0)
 
 #endif
