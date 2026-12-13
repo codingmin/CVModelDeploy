@@ -18,6 +18,7 @@ find_package(Threads REQUIRED)
 add_subdirectory(src/deploy)
 add_subdirectory(src/preprocess)
 add_subdirectory(src/postprocess)
+add_subdirectory(src/model)
 add_subdirectory(src/app)
 
 file(COPY ${CMAKE_SOURCE_DIR}/assets/fishOne.jpg ${CMAKE_SOURCE_DIR}/assets/bus.jpg

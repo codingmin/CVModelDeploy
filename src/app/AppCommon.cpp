@@ -1,10 +1,34 @@
 #include "app/AppCommon.h"
 
 #include <algorithm>
+#include <chrono>
+#include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <utility>
 
+#include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 
+#include "core/InferPipeline.hpp"
+
 namespace app {
+
+namespace {
+
+deploy::ImageInput MakeImageInput(const cv::Mat& image, const std::string& path) {
+  deploy::ImageInput input;
+  input.image.data = image.data;
+  input.image.width = image.cols;
+  input.image.height = image.rows;
+  input.image.channels = image.channels();
+  input.image.step = image.step;
+  input.image.format = deploy::PixelFormat::kBGR8;
+  input.source_id = path;
+  return input;
+}
+
+}
 
 bool HelpRequested(int argc, char* argv[]) {
   for (int i = 1; i < argc; ++i) {
@@ -84,53 +108,92 @@ CommandLine ParseArguments(int argc, char* argv[], int default_img_size,
   return command_line;
 }
 
-deploy::TensorInfo RequireImageInput(const deploy::ModelDeploy& model) {
-  const std::vector<deploy::TensorInfo> input_infos = model.InputInfos();
-  const std::vector<deploy::TensorInfo> output_infos = model.OutputInfos();
-  if (input_infos.size() != 1 || output_infos.size() != 1) {
-    throw std::runtime_error("this example needs a model with one input and one output");
-  }
-  const deploy::TensorInfo& input = input_infos.front();
-  if (input.dtype != deploy::DType::kF32 || input.shape.size() != 4 || input.shape[1] != 3) {
-    throw std::runtime_error("this example needs an f32 NCHW input with 3 channels");
-  }
-  if (output_infos.front().dtype != deploy::DType::kF32) {
-    throw std::runtime_error(
-        "this example needs an f32 output, export the model without half precision");
-  }
-  return input;
-}
-
-std::vector<float> InferFloat(deploy::ModelDeploy& model, const std::vector<float>& blob,
-                              const std::vector<int64_t>& shape) {
-  std::vector<deploy::Tensor> outputs = model.Inference({deploy::MakeTensorView(blob, shape)});
-  return deploy::FromTensor<float>(outputs.front());
-}
-
-cv::Mat LoadImage(const std::string& path) {
-  cv::Mat image = cv::imread(path, cv::IMREAD_COLOR);
+std::unique_ptr<deploy::ResultBase> RunSingle(deploy::IModel& model, const std::string& path) {
+  const cv::Mat image = cv::imread(path, cv::IMREAD_COLOR);
   if (image.empty()) {
     throw std::runtime_error("Failed to read image: " + path);
   }
-  return image;
+  std::unique_ptr<deploy::FrameBase> frame = model.PrepareFrame(MakeImageInput(image, path));
+  if (frame == nullptr) {
+    throw std::runtime_error("PrepareFrame returned null: " + path);
+  }
+  std::unique_ptr<deploy::ResultBase> result = model.RunFrame(*frame);
+  if (result == nullptr) {
+    throw std::runtime_error("RunFrame returned null: " + path);
+  }
+  return result;
 }
 
-std::string SaveAnnotated(const std::filesystem::path& dir, const std::string& source_path,
-                          const std::function<cv::Mat()>& annotate) {
-  const std::filesystem::path target = dir / std::filesystem::path(source_path).filename();
-  if (std::filesystem::exists(target)) {
-    return "warn: already exists, not overwritten: " + target.string();
+BatchStats RunBatch(deploy::IModel& model, const std::vector<std::string>& paths,
+                    std::vector<std::unique_ptr<deploy::ResultBase>>& results, int workers,
+                    size_t queue_cap) {
+  if (workers < 1) {
+    throw std::invalid_argument("RunBatch: workers must be at least 1");
   }
-  if (!cv::imwrite(target.string(), annotate())) {
-    throw std::runtime_error("Failed to write image: " + target.string());
+  results.clear();
+  BatchStats stats;
+  stats.submitted = paths.size();
+  const auto start_time = std::chrono::steady_clock::now();
+  deploy::InferPipeline<std::string, std::unique_ptr<deploy::FrameBase>> pipeline;
+  pipeline.SetPipe(queue_cap);
+  pipeline.SetProducer(
+      static_cast<size_t>(workers),
+      [&model](const std::string& path) -> std::optional<std::unique_ptr<deploy::FrameBase>> {
+        const cv::Mat image = cv::imread(path, cv::IMREAD_COLOR);
+        if (image.empty()) {
+          std::cout << "warn: decode failed, skip frame: " << path << std::endl;
+          return std::nullopt;
+        }
+        std::unique_ptr<deploy::FrameBase> frame = model.PrepareFrame(MakeImageInput(image, path));
+        if (frame == nullptr) {
+          throw std::runtime_error("PrepareFrame returned null: " + path);
+        }
+        return frame;
+      });
+  pipeline.SetConsumer([&model, &results, &stats](std::unique_ptr<deploy::FrameBase> frame) {
+    std::unique_ptr<deploy::ResultBase> result = model.RunFrame(*frame);
+    if (result == nullptr) {
+      throw std::runtime_error("RunFrame returned null");
+    }
+    results.push_back(std::move(result));
+    ++stats.done;
+  });
+  pipeline.Start();
+  for (const std::string& path : paths) {
+    pipeline.Submit(path);
   }
-  return "saved: " + target.string();
+  pipeline.WaitStop();
+  stats.elapsed_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_time)
+          .count();
+  return stats;
+}
+
+void Report(const deploy::ResultBase& result) {
+  std::cout << result.Format() << std::endl;
 }
 
 void PrintBatch(const BatchStats& stats) {
   std::cout << "[Batch] " << stats.done << "/" << stats.submitted << " images in "
             << stats.elapsed_ms << " ms (" << stats.done * 1000.0 / stats.elapsed_ms << " img/s)"
             << std::endl;
+}
+
+void RunModel(deploy::IModel& model, const std::vector<std::string>& image_paths) {
+  if (image_paths.empty()) {
+    return;
+  }
+  if (image_paths.size() == 1) {
+    const std::unique_ptr<deploy::ResultBase> result = RunSingle(model, image_paths.front());
+    Report(*result);
+    return;
+  }
+  std::vector<std::unique_ptr<deploy::ResultBase>> results;
+  const BatchStats stats = RunBatch(model, image_paths, results);
+  for (const std::unique_ptr<deploy::ResultBase>& result : results) {
+    Report(*result);
+  }
+  PrintBatch(stats);
 }
 
 }

@@ -1,6 +1,6 @@
 # TestLocalImage 性能提升版本
 
-> 口径：`LocalImageRepeatedInference`（test/test_ModelDeployImpTensorRT.cpp）单次耗时（CPU 预处理 + TRT 推理），5 次循环平均，单位 ms。
+> 口径：`LocalImageRepeatedInference`（test/deploy/test_ModelDeployImpTensorRT.cpp）单次耗时（CPU 预处理 + TRT 推理），5 次循环平均，单位 ms。
 > 基线：初始版本（`267c4d8`，2026-10-31）≈ 85 ms。数据来源：commit message 与代码注释中的实测值。
 
 | 版本 | 性能 | 提升原因 | 分析链接 |
