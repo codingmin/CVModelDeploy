@@ -3,9 +3,9 @@
 
 | 优化 | 提交 | 解决的问题 | 效果 |
 |---|---|---|---|
-| 1、固定输入shape | [28be0c4](https://github.com/codingmin/LLMDeploy/commit/28be0c4490b1e3d5e80e28b544c91a0f68fd2d4b)（2026-11-07） | profile范围过大，卷积回退到generic kernel | 推理阶段约81ms降到约1.6ms |
-| 2、warmup | [c3bfe14](https://github.com/codingmin/LLMDeploy/commit/c3bfe14a8ce5cd071d5701b6e916086fa1fb5a93)（2026-11-08） | 前几次推理明显偏慢 | 第一次推理约50ms的一次性开销移到LoadModel里 |
-| 3、多线程读取解码 | [9fda5dc](https://github.com/codingmin/LLMDeploy/commit/9fda5dc989273af2eb57640b0987e9b19e22d317)（2026-11-27） | 单线程imread解码成为批量推理的瓶颈 | 32张图片约202ms降到约61~75ms |
+| 1、固定输入shape | [28be0c4](https://github.com/codingmin/CVModelDeploy/commit/28be0c4490b1e3d5e80e28b544c91a0f68fd2d4b)（2026-11-07） | profile范围过大，卷积回退到generic kernel | 推理阶段约81ms降到约1.6ms |
+| 2、warmup | [c3bfe14](https://github.com/codingmin/CVModelDeploy/commit/c3bfe14a8ce5cd071d5701b6e916086fa1fb5a93)（2026-11-08） | 前几次推理明显偏慢 | 第一次推理约50ms的一次性开销移到LoadModel里 |
+| 3、多线程读取解码 | [9fda5dc](https://github.com/codingmin/CVModelDeploy/commit/9fda5dc989273af2eb57640b0987e9b19e22d317)（2026-11-27） | 单线程imread解码成为批量推理的瓶颈 | 32张图片约202ms降到约61~75ms |
 
 三个优化有先后依赖：先让GPU算得快（优化1），再处理第一次推理慢（优化2）；GPU侧快了约50倍之后，CPU侧读图解码才暴露成新的瓶颈（优化3）。
 

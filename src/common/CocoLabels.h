@@ -1,5 +1,5 @@
-#ifndef LLMDEPLOY_COCO_LABELS_H_
-#define LLMDEPLOY_COCO_LABELS_H_
+#ifndef CVMODELDEPLOY_COCO_LABELS_H_
+#define CVMODELDEPLOY_COCO_LABELS_H_
 
 #include <array>
 #include <string_view>

@@ -1,5 +1,5 @@
-#ifndef LLMDEPLOY_I_MODEL_H_
-#define LLMDEPLOY_I_MODEL_H_
+#ifndef CVMODELDEPLOY_I_MODEL_H_
+#define CVMODELDEPLOY_I_MODEL_H_
 
 #include <cstddef>
 #include <cstdint>

@@ -23,7 +23,7 @@ constexpr int kMaxDet = 300;
 const deploy::LetterboxInfo kIdentity{};
 const cv::Size kImageSize(640, 640);
 const char* const kSkipMessage =
-    "set LLMDEPLOY_YOLO_ONNX=/path/to/yolov8n.onnx to enable this GPU test";
+    "set CVMODELDEPLOY_YOLO_ONNX=/path/to/yolov8n.onnx to enable this GPU test";
 
 std::vector<float> MakeOutput(int num_classes, int num_anchors) {
   return std::vector<float>((static_cast<size_t>(num_classes) + 4) * num_anchors, 0.0f);
@@ -314,7 +314,7 @@ TEST(YoloDetectTest, DecodeThrowsOnMismatchedSizesAndArguments) {
 
 std::shared_ptr<deploy::ModelDeploy> GetOrLoadYolo() {
   static const std::shared_ptr<deploy::ModelDeploy> model = [] {
-    const char* model_path = std::getenv("LLMDEPLOY_YOLO_ONNX");
+    const char* model_path = std::getenv("CVMODELDEPLOY_YOLO_ONNX");
     if (model_path == nullptr) {
       return std::shared_ptr<deploy::ModelDeploy>{};
     }

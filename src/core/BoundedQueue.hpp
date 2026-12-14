@@ -1,5 +1,5 @@
-#ifndef LLMDEPLOY_BOUNDED_QUEUE_H_
-#define LLMDEPLOY_BOUNDED_QUEUE_H_
+#ifndef CVMODELDEPLOY_BOUNDED_QUEUE_H_
+#define CVMODELDEPLOY_BOUNDED_QUEUE_H_
 
 #include <condition_variable>
 #include <cstddef>

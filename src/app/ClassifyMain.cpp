@@ -25,7 +25,7 @@ void PrintHelp(const char* program) {
                "One image runs directly, several images run through InferPipeline.\n\n"
                "Example:\n  "
             << program
-            << " model.onnx assets/fishOne.jpg\n"
+            << " model.onnx fishOne.jpg\n"
                "  "
             << program << " model.onnx a.jpg b.jpg c.jpg --save-dir runs/cls" << std::endl;
 }

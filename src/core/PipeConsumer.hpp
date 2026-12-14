@@ -1,5 +1,5 @@
-#ifndef LLMDEPLOY_PIPE_CONSUMER_H_
-#define LLMDEPLOY_PIPE_CONSUMER_H_
+#ifndef CVMODELDEPLOY_PIPE_CONSUMER_H_
+#define CVMODELDEPLOY_PIPE_CONSUMER_H_
 
 #include <exception>
 #include <functional>

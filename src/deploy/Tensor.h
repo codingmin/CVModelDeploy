@@ -1,6 +1,7 @@
-#ifndef LLMDEPLOY_TENSOR_H_
-#define LLMDEPLOY_TENSOR_H_
+#ifndef CVMODELDEPLOY_TENSOR_H_
+#define CVMODELDEPLOY_TENSOR_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>

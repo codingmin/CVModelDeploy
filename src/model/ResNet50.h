@@ -1,5 +1,5 @@
-#ifndef LLMDEPLOY_RESNET50_H_
-#define LLMDEPLOY_RESNET50_H_
+#ifndef CVMODELDEPLOY_RESNET50_H_
+#define CVMODELDEPLOY_RESNET50_H_
 
 #include <cstdint>
 #include <filesystem>

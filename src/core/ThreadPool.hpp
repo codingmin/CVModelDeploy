@@ -1,5 +1,5 @@
-#ifndef LLMDEPLOY_THREAD_POOL_H_
-#define LLMDEPLOY_THREAD_POOL_H_
+#ifndef CVMODELDEPLOY_THREAD_POOL_H_
+#define CVMODELDEPLOY_THREAD_POOL_H_
 
 #include <condition_variable>
 #include <cstddef>

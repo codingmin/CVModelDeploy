@@ -1,5 +1,5 @@
-#ifndef LLMDEPLOY_PIPE_PRODUCER_H_
-#define LLMDEPLOY_PIPE_PRODUCER_H_
+#ifndef CVMODELDEPLOY_PIPE_PRODUCER_H_
+#define CVMODELDEPLOY_PIPE_PRODUCER_H_
 
 #include <cstddef>
 #include <optional>

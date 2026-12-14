@@ -1,5 +1,5 @@
-#ifndef LLMDEPLOY_NVTX_RANGE_H_
-#define LLMDEPLOY_NVTX_RANGE_H_
+#ifndef CVMODELDEPLOY_NVTX_RANGE_H_
+#define CVMODELDEPLOY_NVTX_RANGE_H_
 
 #include <nvtx3/nvToolsExt.h>
 

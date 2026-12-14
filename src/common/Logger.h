@@ -1,5 +1,5 @@
-#ifndef LLMDEPLOY_LOGGER_H_
-#define LLMDEPLOY_LOGGER_H_
+#ifndef CVMODELDEPLOY_LOGGER_H_
+#define CVMODELDEPLOY_LOGGER_H_
 
 #include <iostream>
 #include <mutex>

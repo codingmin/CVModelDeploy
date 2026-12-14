@@ -14,8 +14,8 @@
 | D2 | 行宽 80 列 | **行宽上限 100 列** | 现代显示器与 CUDA 长签名下 80 过于局促 |
 | D3 | 成员变量尾下划线 `name_` | **`m_` 前缀**（如 `m_engine`） | 与存量代码一致，且一眼区分成员/局部 |
 | D4 | 文件名 snake_case（`my_class.cc`） | **文件名与主类同名 PascalCase**（`ModelDeployImpTensorRT.cpp`）；头文件扩展名 `.h`，声明在 `.h`、实现在 `.cpp`（不是模板的代码都拆开）；只有头文件的模块（`src/core` 并发组件，全是模板）例外用 `.hpp`（实现在头文件里）；单测目录按 `src/` 子目录一一对应，文件名 `test_` + 被测文件名（`test/core/test_ThreadPool.cpp`、`test/deploy/test_ModelDeployImpTensorRT.cpp`） | 沿用现状，文件即类 |
-| D5 | 局部变量 snake_case，禁匈牙利前缀 | **新代码 snake_case，不使用匈牙利前缀**；存量文件保持原样、触碰到时渐进迁移 | 避免无意义的大面积 diff |
-| D6 | 缩进 2 空格 | **新代码 2 空格、禁止 Tab**；存量 tab 文件迁移期保持原样 | 同 D5 |
+| D5 | 局部变量 snake_case，禁匈牙利前缀 | **局部变量 snake_case，不使用匈牙利前缀** | 与 Google 规范一致 |
+| D6 | 缩进 2 空格 | **2 空格、禁止 Tab** | 与 Google 规范一致，全库已完成统一 |
 
 除上表外，一律遵循 Google 规范。
 
@@ -35,7 +35,7 @@
 | 局部变量/参数 | snake_case，不用匈牙利前缀 | `input_dims`, `output_count` | `strModelPath`, `vecFloatOutput` |
 | 成员变量 | `m_` + snake_case（偏离项 D3） | `m_engine`, `m_input_count` | `engine_`, `pEngine` |
 | 常量（含 enum 值） | `k` + PascalCase | `kMaxBatchSize`, `kInvalid` | `MAX_BATCH_SIZE` |
-| 宏 | 尽量不用；必须时全大写+项目前缀 | `LLMDEPLOY_CUDA_CHECK` | `CHECK`（易冲突） |
+| 宏 | 尽量不用；必须时全大写+项目前缀 | `CVMODELDEPLOY_CUDA_CHECK` | `CHECK`（易冲突） |
 | 命名空间 | snake_case | `namespace deploy {}` | `namespace Deploy {}` |
 | 布尔量 | 语义化 is/has/can 前缀 | `is_initialized`, `has_cached_engine` | `flag1`, `bResult` |
 
@@ -57,15 +57,15 @@ size_t szOutputCount = 1;
 格式 `<项目>_<文件名大写>_H_`，**禁止下划线开头**（`_XXX_H_` 中的前导下划线是保留标识符）：
 
 ```cpp
-#ifndef LLMDEPLOY_MODEL_DEPLOY_IMP_TENSOR_RT_H_   // ✅
-#define LLMDEPLOY_MODEL_DEPLOY_IMP_TENSOR_RT_H_
+#ifndef CVMODELDEPLOY_MODEL_DEPLOY_IMP_TENSOR_RT_H_   // ✅
+#define CVMODELDEPLOY_MODEL_DEPLOY_IMP_TENSOR_RT_H_
 ...
 #endif
 
 #ifndef _MODEL_DEPLOY_IMP_TENSOR_RT_H_            // ❌ 前导下划线是保留的
 ```
 
-`.hpp` 文件的保护宏同样以 `_H_` 结尾（`LLMDEPLOY_INFER_PIPELINE_H_`）。
+`.hpp` 文件的保护宏同样以 `_H_` 结尾（`CVMODELDEPLOY_INFER_PIPELINE_H_`）。
 
 ### 4.2 include 顺序
 
@@ -185,7 +185,7 @@ if (input_image.size() != m_input_count) {
 每次 CUDA Runtime API 调用必须检查返回值，统一用检查宏：
 
 ```cpp
-#define LLMDEPLOY_CUDA_CHECK(call)                                          \
+#define CVMODELDEPLOY_CUDA_CHECK(call)                                          \
   do {                                                                      \
     cudaError_t err__ = (call);                                             \
     if (err__ != cudaSuccess) {                                             \
@@ -194,8 +194,8 @@ if (input_image.size() != m_input_count) {
     }                                                                       \
   } while (0)
 
-LLMDEPLOY_CUDA_CHECK(cudaMalloc(&m_d_input, bytes));
-LLMDEPLOY_CUDA_CHECK(cudaStreamSynchronize(m_stream));
+CVMODELDEPLOY_CUDA_CHECK(cudaMalloc(&m_d_input, bytes));
+CVMODELDEPLOY_CUDA_CHECK(cudaStreamSynchronize(m_stream));
 ```
 
 ### 9.2 GPU 资源生命周期（血的教训，见 profile 分析）
@@ -263,14 +263,12 @@ if (img.empty()) {
 if (img.empty()) throw std::runtime_error("empty image");
 ```
 
-- 函数定义：返回类型与函数名同行，`{` 换行置行首；控制语句 `{` 与语句同行；`else` 换行：
+- 函数定义与控制语句的 `{` 均与语句同行，`else` 与 `}` 同行（遵循 Google 风格）：
 ```cpp
-bool InitInferenceResources()
-{
+bool InitInferenceResources() {
   if (!m_context) {
     return false;
-  }
-  else {
+  } else {
     ...
   }
 }
@@ -280,10 +278,9 @@ bool InitInferenceResources()
 
 ## 12. 工具链
 
-- **clang-format**：仓库提供 `.clang-format`（Google 基础 + 行宽 100），提交前格式化。全部 C++ 文件已经格式化干净，没有 tab 缩进的存量文件。
-- `.clang-format` 自带的 `SortIncludes: true` 和 Google 风格的 `FixNamespaceComments` 与第 4.2 节的 include 顺序、零注释约定不一致（会调整 include 分组、自动加 `// namespace` 注释）。格式化时用一份关掉这两项的配置副本：`clang-format --style=file:<副本路径>/.clang-format`。
+- **clang-format**：仓库提供 `.clang-format`（Google 基础 + 行宽 100 + `SortIncludes: Never` + `FixNamespaceComments: false`），与第 4.2 节 include 分组及第 10 节零注释约定保持一致，提交前可直接执行 `clang-format -i` 格式化。全部 C++ 文件已格式化干净，无 tab 缩进。
 - **clang-tidy / cpplint**：建议后续接入 CI，初版不强制。
-- 构建：目标名见 README 目录树（`llmdeploy_deploy` / `llmdeploy_preprocess` / `llmdeploy_postprocess` / `llmdeploy_model` 四个共享库、`app_common` 静态库、`ResNet50Classify` / `YoloV8Detect` 示例程序、`LLMDeployTests` 单测）；`src/core` 只有头文件，没有 CMake 目标，用到它的目标把 `src` 加进头文件路径即可；其余模块链接对应的库，头文件路径和 OpenCV 依赖由库目标传递；新源文件加进所在目录的 `CMakeLists.txt`；CUDA 源文件（.cu）需 `project(... CXX CUDA)`。
+- 构建：目标名见 README 目录树（`cvmodeldeploy_deploy` / `cvmodeldeploy_preprocess` / `cvmodeldeploy_postprocess` / `cvmodeldeploy_model` 四个共享库、`app_common` 静态库、`ResNet50Classify` / `YoloV8Detect` 示例程序、`CVModelDeployTests` 单测）；`src/core` 只有头文件，没有 CMake 目标，用到它的目标把 `src` 加进头文件路径即可；其余模块链接对应的库，头文件路径和 OpenCV 依赖由库目标传递；新源文件加进所在目录的 `CMakeLists.txt`；CUDA 源文件（.cu）需 `project(... CXX CUDA)`。
 
 ## 13. Code Review 自检清单
 

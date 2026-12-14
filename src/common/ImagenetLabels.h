@@ -1,10 +1,10 @@
-#ifndef LLMDEPLOY_IMAGENET_LABELS_H_
-#define LLMDEPLOY_IMAGENET_LABELS_H_
+#ifndef CVMODELDEPLOY_IMAGENET_LABELS_H_
+#define CVMODELDEPLOY_IMAGENET_LABELS_H_
 
 #include <array>
 #include <string_view>
 
-inline constexpr std::array<std::string_view, 1000> imagenet_zh_labels = {
+inline constexpr std::array<std::string_view, 1000> kImagenetLabels = {
     "tench, Tinca tinca",
     "goldfish, Carassius auratus",
     "great white shark, white shark, man-eater, man-eating shark, Carcharodon carcharias",

@@ -30,7 +30,7 @@ void PrintHelp(const char* program) {
          "One image runs directly, several images run through InferPipeline.\n\n"
          "Example:\n  "
       << program
-      << " yolov8n.onnx assets/bus.jpg\n"
+      << " yolov8n.onnx bus.jpg\n"
          "  "
       << program << " yolov8n.onnx a.jpg b.jpg c.jpg --save-dir runs/yolo" << std::endl;
 }

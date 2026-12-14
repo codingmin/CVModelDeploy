@@ -1,7 +1,7 @@
-#ifndef COMMONDEFINE_H_
-#define COMMONDEFINE_H_
+#ifndef CVMODELDEPLOY_COMMON_DEFINE_H_
+#define CVMODELDEPLOY_COMMON_DEFINE_H_
 
-const int kChannelNum = 3;
-const int kWarmupRuns = 3;
+inline constexpr int kChannelNum = 3;
+inline constexpr int kWarmupRuns = 3;
 
 #endif

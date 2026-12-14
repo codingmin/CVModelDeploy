@@ -29,7 +29,7 @@ constexpr int kTargetH = 224;
 constexpr int kTargetW = 224;
 const std::vector<std::vector<int64_t>> kInputShapes = {{1, 3, kTargetH, kTargetW}};
 const char* const kSkipMessage =
-    "set LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
+    "set CVMODELDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
 
 struct Frame {
   std::string path;
@@ -37,7 +37,7 @@ struct Frame {
 };
 
 const char* GetModelPath() {
-  const char* model_path = std::getenv("LLMDEPLOY_ONNX_MODEL");
+  const char* model_path = std::getenv("CVMODELDEPLOY_ONNX_MODEL");
   if (model_path == nullptr) {
     return nullptr;
   }
@@ -81,8 +81,8 @@ void ExpectValidPrediction(const std::vector<float>& result, const std::string& 
   ASSERT_FALSE(result.empty()) << tag << ": empty inference output";
   const int max_index = Top1Index(result);
   ASSERT_GE(max_index, 0);
-  ASSERT_LT(max_index, static_cast<int>(imagenet_zh_labels.size()));
-  std::cout << tag << " -> class " << max_index << " (" << imagenet_zh_labels[max_index] << ")"
+  ASSERT_LT(max_index, static_cast<int>(kImagenetLabels.size()));
+  std::cout << tag << " -> class " << max_index << " (" << kImagenetLabels[max_index] << ")"
             << std::endl;
 }
 
@@ -196,7 +196,7 @@ TEST(ModelDeployImpTensorRTTest, PipelineBatch) {
     }
     const int max_index = Top1Index(result);
     std::cout << "[Pipeline] frame #" << id << " -> class " << max_index << " ("
-              << imagenet_zh_labels[max_index] << ")" << std::endl;
+              << kImagenetLabels[max_index] << ")" << std::endl;
   });
   pipeline.Start();
   for (const std::string& path : batch_paths) {

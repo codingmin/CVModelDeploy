@@ -17,11 +17,11 @@
 namespace {
 
 const char* const kSkipResNetMessage =
-    "set LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
+    "set CVMODELDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
 
 std::shared_ptr<deploy::ResNet50> GetOrLoadResNet50() {
   static const std::shared_ptr<deploy::ResNet50> model = [] {
-    const char* model_path = std::getenv("LLMDEPLOY_ONNX_MODEL");
+    const char* model_path = std::getenv("CVMODELDEPLOY_ONNX_MODEL");
     if (model_path == nullptr) {
       return std::shared_ptr<deploy::ResNet50>{};
     }

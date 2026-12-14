@@ -1,6 +1,6 @@
 CMAKE_MINIMUM_REQUIRED(VERSION 3.28)
 
-project(LLMDeploy CXX)
+project(CVModelDeploy CXX)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -8,8 +8,9 @@ endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-#add_compile_options(-g)
+add_compile_options(-Wall -Wextra)
 
 find_package(OpenCV REQUIRED)
 find_package(CUDAToolkit REQUIRED)
@@ -24,8 +25,8 @@ add_subdirectory(src/app)
 file(COPY ${CMAKE_SOURCE_DIR}/assets/fishOne.jpg ${CMAKE_SOURCE_DIR}/assets/bus.jpg
   DESTINATION ${CMAKE_BINARY_DIR})
 
-option(LLMDEPLOY_BUILD_TESTS "Build unit tests" ON)
-if(LLMDEPLOY_BUILD_TESTS)
+option(CVMODELDEPLOY_BUILD_TESTS "Build unit tests" ON)
+if(CVMODELDEPLOY_BUILD_TESTS)
   enable_testing()
   add_subdirectory(test)
 endif()

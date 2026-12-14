@@ -29,12 +29,12 @@ TensorInfo RequireImageInput(const ModelDeploy& model) {
 }
 
 void RequireClassOutputShape(const std::vector<int64_t>& shape) {
-  const int64_t classes = static_cast<int64_t>(imagenet_zh_labels.size());
+  const int64_t classes = static_cast<int64_t>(kImagenetLabels.size());
   const bool valid_1d = shape.size() == 1 && shape[0] == classes;
   const bool valid_2d = shape.size() == 2 && shape[0] == 1 && shape[1] == classes;
   if (!valid_1d && !valid_2d) {
     throw std::runtime_error("unsupported output " + ToString(shape) + ": expected [1, " +
-                             std::to_string(imagenet_zh_labels.size()) +
+                             std::to_string(kImagenetLabels.size()) +
                              "] for ImageNet classification");
   }
 }

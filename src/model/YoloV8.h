@@ -1,5 +1,5 @@
-#ifndef LLMDEPLOY_YOLO_V8_H_
-#define LLMDEPLOY_YOLO_V8_H_
+#ifndef CVMODELDEPLOY_YOLO_V8_H_
+#define CVMODELDEPLOY_YOLO_V8_H_
 
 #include <cstdint>
 #include <filesystem>

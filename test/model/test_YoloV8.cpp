@@ -18,11 +18,11 @@
 namespace {
 
 const char* const kSkipYoloMessage =
-    "set LLMDEPLOY_YOLO_ONNX=/path/to/yolov8n.onnx to enable this GPU test";
+    "set CVMODELDEPLOY_YOLO_ONNX=/path/to/yolov8n.onnx to enable this GPU test";
 
 std::shared_ptr<deploy::YoloV8> GetOrLoadYoloV8() {
   static const std::shared_ptr<deploy::YoloV8> model = [] {
-    const char* model_path = std::getenv("LLMDEPLOY_YOLO_ONNX");
+    const char* model_path = std::getenv("CVMODELDEPLOY_YOLO_ONNX");
     if (model_path == nullptr) {
       return std::shared_ptr<deploy::YoloV8>{};
     }

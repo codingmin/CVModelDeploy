@@ -1,5 +1,5 @@
-#ifndef LLMDEPLOY_APP_COMMON_H_
-#define LLMDEPLOY_APP_COMMON_H_
+#ifndef CVMODELDEPLOY_APP_COMMON_H_
+#define CVMODELDEPLOY_APP_COMMON_H_
 
 #include <cstddef>
 #include <filesystem>

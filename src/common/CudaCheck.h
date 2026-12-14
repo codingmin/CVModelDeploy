@@ -1,12 +1,12 @@
-#ifndef LLMDEPLOY_CUDA_CHECK_H_
-#define LLMDEPLOY_CUDA_CHECK_H_
+#ifndef CVMODELDEPLOY_CUDA_CHECK_H_
+#define CVMODELDEPLOY_CUDA_CHECK_H_
 
 #include <cuda_runtime.h>
 
 #include <stdexcept>
 #include <string>
 
-#define LLMDEPLOY_CUDA_CHECK(call)                                                            \
+#define CVMODELDEPLOY_CUDA_CHECK(call)                                                            \
   do {                                                                                        \
     cudaError_t err__ = (call);                                                               \
     if (err__ != cudaSuccess) {                                                               \

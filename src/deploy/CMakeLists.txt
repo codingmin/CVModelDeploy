@@ -1,13 +1,13 @@
-add_library(llmdeploy_deploy SHARED
+add_library(cvmodeldeploy_deploy SHARED
   ModelDeploy.cpp
   ModelDeployImpTensorRT.cpp
 )
 
-target_include_directories(llmdeploy_deploy
+target_include_directories(cvmodeldeploy_deploy
   PUBLIC ${PROJECT_SOURCE_DIR}/src
 )
-target_link_libraries(llmdeploy_deploy
+target_link_libraries(cvmodeldeploy_deploy
   PUBLIC Threads::Threads
   PRIVATE CUDA::cudart_static nvinfer nvonnxparser
 )
-set_target_properties(llmdeploy_deploy PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+set_target_properties(cvmodeldeploy_deploy PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)

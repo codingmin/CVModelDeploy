@@ -1,9 +1,9 @@
 find_package(GTest REQUIRED)
 
-set(LLMDEPLOY_TEST_ASSET "${CMAKE_SOURCE_DIR}/assets/fishOne.jpg")
-set(LLMDEPLOY_YOLO_TEST_ASSET "${CMAKE_SOURCE_DIR}/assets/bus.jpg")
+set(CVMODELDEPLOY_TEST_ASSET "${CMAKE_SOURCE_DIR}/assets/fishOne.jpg")
+set(CVMODELDEPLOY_YOLO_TEST_ASSET "${CMAKE_SOURCE_DIR}/assets/bus.jpg")
 
-add_executable(LLMDeployTests
+add_executable(CVModelDeployTests
   main.cpp
   app/test_AppCommon.cpp
   common/test_CocoLabels.cpp
@@ -25,11 +25,11 @@ add_executable(LLMDeployTests
   preprocess/test_ImagePreprocess.cpp
   preprocess/test_Letterbox.cpp
 )
-target_include_directories(LLMDeployTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_compile_definitions(LLMDeployTests PRIVATE
-  TEST_ASSET="${LLMDEPLOY_TEST_ASSET}"
-  YOLO_TEST_ASSET="${LLMDEPLOY_YOLO_TEST_ASSET}")
-target_link_libraries(LLMDeployTests PRIVATE
-  GTest::gtest app_common llmdeploy_model llmdeploy_deploy llmdeploy_preprocess llmdeploy_postprocess
+target_include_directories(CVModelDeployTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(CVModelDeployTests PRIVATE
+  TEST_ASSET="${CVMODELDEPLOY_TEST_ASSET}"
+  YOLO_TEST_ASSET="${CVMODELDEPLOY_YOLO_TEST_ASSET}")
+target_link_libraries(CVModelDeployTests PRIVATE
+  GTest::gtest app_common cvmodeldeploy_model cvmodeldeploy_deploy cvmodeldeploy_preprocess cvmodeldeploy_postprocess
   ${OpenCV_LIBS} CUDA::cudart_static)
-add_test(NAME LLMDeployTests COMMAND LLMDeployTests)
+add_test(NAME CVModelDeployTests COMMAND CVModelDeployTests)

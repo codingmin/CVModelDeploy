@@ -1,5 +1,4 @@
-# 基于Google风格，配合 CPP_STYLE_GUIDE.md 使用
-# 注意：对存量 tab 缩进文件运行会产生大 diff，建议只格式化新文件或统一迁移时全量执行
+# 基于Google风格，配合 docs/CPP_STYLE_GUIDE.md 使用
 ---
 BasedOnStyle: Google
 IndentWidth: 2
@@ -8,4 +7,5 @@ ColumnLimit: 100
 AllowShortFunctionsOnASingleLine: Inline
 AllowShortIfStatementsOnASingleLine: false
 AllowShortLoopsOnASingleLine: false
-SortIncludes: true
+SortIncludes: Never
+FixNamespaceComments: false

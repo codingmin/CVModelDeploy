@@ -25,7 +25,7 @@ int Top1Index(const std::vector<float>& logits) {
     throw std::runtime_error("inference returned empty output");
   }
   const int max_index = static_cast<int>(std::distance(logits.begin(), max_iter));
-  if (max_index >= static_cast<int>(imagenet_zh_labels.size())) {
+  if (max_index >= static_cast<int>(kImagenetLabels.size())) {
     throw std::runtime_error("predicted index out of label range: " + std::to_string(max_index));
   }
   return max_index;
@@ -83,7 +83,7 @@ std::unique_ptr<ResultBase> ResNet50::RunFrame(FrameBase& frame) {
   auto result = std::make_unique<ResNet50Result>();
   result->source_id = typed->source_id;
   result->class_index = Top1Index(logits);
-  result->class_name = imagenet_zh_labels[result->class_index];
+  result->class_name = kImagenetLabels[result->class_index];
   if (!typed->image.empty()) {
     result->note = SaveAnnotated(m_config.save_dir, typed->source_id, [typed, &result] {
       cv::Mat canvas = typed->image.clone();

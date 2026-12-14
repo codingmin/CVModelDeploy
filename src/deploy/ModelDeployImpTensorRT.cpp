@@ -140,7 +140,7 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
   if (m_engine) {
     return;
   }
-  LLMDEPLOY_CUDA_CHECK(cudaGetDevice(&m_device_id));
+  CVMODELDEPLOY_CUDA_CHECK(cudaGetDevice(&m_device_id));
   CreateRuntime();
 
   std::unique_ptr<nvinfer1::IBuilder> builder{nvinfer1::createInferBuilder(*m_logger)};
@@ -273,14 +273,14 @@ void ModelDeployImpTensorRT::InitInferenceResources(nvinfer1::ICudaEngine& engin
       const bool is_input = engine.getTensorIOMode(tensor_name) == nvinfer1::TensorIOMode::kINPUT;
       std::vector<Binding>& side = is_input ? inputs : outputs;
       side.push_back(std::move(binding));
-      LLMDEPLOY_CUDA_CHECK(cudaMalloc(&side.back().device, bytes));
-      LLMDEPLOY_CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&side.back().host), bytes));
+      CVMODELDEPLOY_CUDA_CHECK(cudaMalloc(&side.back().device, bytes));
+      CVMODELDEPLOY_CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&side.back().host), bytes));
       if (!context->setTensorAddress(tensor_name, side.back().device)) {
         throw std::runtime_error("ModelDeployImpTensorRT: Failed to bind device buffer of " +
                                  side.back().info.name);
       }
     }
-    LLMDEPLOY_CUDA_CHECK(cudaStreamCreate(&m_stream));
+    CVMODELDEPLOY_CUDA_CHECK(cudaStreamCreate(&m_stream));
   } catch (...) {
     ReleaseBindings(inputs);
     ReleaseBindings(outputs);
@@ -331,7 +331,7 @@ void ModelDeployImpTensorRT::Warmup() {
 std::vector<Tensor> ModelDeployImpTensorRT::Inference(std::vector<TensorView> inputs) {
   RequireLoaded("Inference");
   int current_device_id = 0;
-  LLMDEPLOY_CUDA_CHECK(cudaGetDevice(&current_device_id));
+  CVMODELDEPLOY_CUDA_CHECK(cudaGetDevice(&current_device_id));
   if (current_device_id != m_device_id) {
     throw std::runtime_error("ModelDeployImpTensorRT::Inference: GPU id mismatch: expect " +
                              std::to_string(m_device_id) + ", current " +
@@ -349,8 +349,10 @@ std::vector<Tensor> ModelDeployImpTensorRT::Inference(std::vector<TensorView> in
   for (size_t i = 0; i < m_inputs.size(); ++i) {
     const Binding& binding = m_inputs[i];
     const size_t bytes = binding.count * SizeOf(binding.info.dtype);
-    std::memcpy(binding.host, inputs[i].data, bytes);
-    LLMDEPLOY_CUDA_CHECK(
+    if (inputs[i].data != binding.host) {
+      std::memcpy(binding.host, inputs[i].data, bytes);
+    }
+    CVMODELDEPLOY_CUDA_CHECK(
         cudaMemcpyAsync(binding.device, binding.host, bytes, cudaMemcpyHostToDevice, m_stream));
   }
   if (!m_context->enqueueV3(m_stream)) {
@@ -358,10 +360,10 @@ std::vector<Tensor> ModelDeployImpTensorRT::Inference(std::vector<TensorView> in
   }
   for (const Binding& binding : m_outputs) {
     const size_t bytes = binding.count * SizeOf(binding.info.dtype);
-    LLMDEPLOY_CUDA_CHECK(
+    CVMODELDEPLOY_CUDA_CHECK(
         cudaMemcpyAsync(binding.host, binding.device, bytes, cudaMemcpyDeviceToHost, m_stream));
   }
-  LLMDEPLOY_CUDA_CHECK(cudaStreamSynchronize(m_stream));
+  CVMODELDEPLOY_CUDA_CHECK(cudaStreamSynchronize(m_stream));
 
   std::vector<Tensor> outputs;
   outputs.reserve(m_outputs.size());

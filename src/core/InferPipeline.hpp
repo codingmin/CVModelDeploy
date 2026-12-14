@@ -1,5 +1,5 @@
-#ifndef LLMDEPLOY_INFER_PIPELINE_H_
-#define LLMDEPLOY_INFER_PIPELINE_H_
+#ifndef CVMODELDEPLOY_INFER_PIPELINE_H_
+#define CVMODELDEPLOY_INFER_PIPELINE_H_
 
 #include <cstddef>
 #include <functional>

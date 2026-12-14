@@ -6,7 +6,7 @@ target_include_directories(app_common
   PUBLIC ${PROJECT_SOURCE_DIR}/src
 )
 target_link_libraries(app_common
-  PUBLIC llmdeploy_model
+  PUBLIC cvmodeldeploy_model
   PRIVATE ${OpenCV_LIBS}
 )
 

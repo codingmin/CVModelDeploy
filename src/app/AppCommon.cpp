@@ -174,9 +174,10 @@ void Report(const deploy::ResultBase& result) {
 }
 
 void PrintBatch(const BatchStats& stats) {
+  const double throughput =
+      stats.elapsed_ms > 0.0 ? stats.done * 1000.0 / stats.elapsed_ms : 0.0;
   std::cout << "[Batch] " << stats.done << "/" << stats.submitted << " images in "
-            << stats.elapsed_ms << " ms (" << stats.done * 1000.0 / stats.elapsed_ms << " img/s)"
-            << std::endl;
+            << stats.elapsed_ms << " ms (" << throughput << " img/s)" << std::endl;
 }
 
 void RunModel(deploy::IModel& model, const std::vector<std::string>& image_paths) {
