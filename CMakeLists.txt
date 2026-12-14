@@ -1,6 +1,6 @@
 CMAKE_MINIMUM_REQUIRED(VERSION 3.28)
 
-project(ModelDeployTensorRT CXX)
+project(LLMDeploy CXX)
 
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -16,12 +16,13 @@ find_package(CUDAToolkit REQUIRED)
 find_package(Threads REQUIRED)
 
 add_subdirectory(src/deploy)
+add_subdirectory(src/preprocess)
+add_subdirectory(src/postprocess)
+add_subdirectory(src/model)
+add_subdirectory(src/app)
 
-add_executable(ModelDeployTensorRT src/main.cpp)
-target_include_directories(ModelDeployTensorRT PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(ModelDeployTensorRT PRIVATE llmdeploy_deploy ${OpenCV_LIBS})
-
-file(COPY ${CMAKE_SOURCE_DIR}/assets/fishOne.jpg DESTINATION ${CMAKE_BINARY_DIR})
+file(COPY ${CMAKE_SOURCE_DIR}/assets/fishOne.jpg ${CMAKE_SOURCE_DIR}/assets/bus.jpg
+  DESTINATION ${CMAKE_BINARY_DIR})
 
 option(LLMDEPLOY_BUILD_TESTS "Build unit tests" ON)
 if(LLMDEPLOY_BUILD_TESTS)

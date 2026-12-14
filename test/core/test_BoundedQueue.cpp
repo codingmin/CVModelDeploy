@@ -126,15 +126,19 @@ TEST(BoundedQueueTest, MultiProducerMultiConsumerNoLoss) {
     });
   for (int p = 0; p < kProducers; ++p)
     producers.emplace_back([&q, p] {
-      for (int i = 0; i < kPerProducer; ++i) q.Push(p * kPerProducer + i);
+      for (int i = 0; i < kPerProducer; ++i)
+        q.Push(p * kPerProducer + i);
     });
-  for (auto& t : producers) t.join();
+  for (auto& t : producers)
+    t.join();
   q.Close();
-  for (auto& t : consumers) t.join();
+  for (auto& t : consumers)
+    t.join();
 
   ASSERT_EQ(static_cast<int>(consumed.size()), kProducers * kPerProducer);
   std::vector<int> expect;
-  for (int v = 0; v < kProducers * kPerProducer; ++v) expect.push_back(v);
+  for (int v = 0; v < kProducers * kPerProducer; ++v)
+    expect.push_back(v);
   EXPECT_TRUE(std::equal(expect.begin(), expect.end(), consumed.begin()));
 }
 

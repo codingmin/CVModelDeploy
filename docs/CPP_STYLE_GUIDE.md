@@ -13,7 +13,7 @@
 | D1 | 禁止异常 | **允许异常**，不可恢复错误用 `throw` | 存量代码已大量使用 `std::runtime_error`，全面改返回码代价过高 |
 | D2 | 行宽 80 列 | **行宽上限 100 列** | 现代显示器与 CUDA 长签名下 80 过于局促 |
 | D3 | 成员变量尾下划线 `name_` | **`m_` 前缀**（如 `m_engine`） | 与存量代码一致，且一眼区分成员/局部 |
-| D4 | 文件名 snake_case（`my_class.cc`） | **文件名与主类同名 PascalCase**（`ModelDeployImpTensorRT.cpp`）；头文件扩展名 `.h`，只有头文件的模块（`src/core` 并发组件、`src/preprocess` 图片预处理）例外用 `.hpp`（实现在头文件里） | 沿用现状，文件即类 |
+| D4 | 文件名 snake_case（`my_class.cc`） | **文件名与主类同名 PascalCase**（`ModelDeployImpTensorRT.cpp`）；头文件扩展名 `.h`，声明在 `.h`、实现在 `.cpp`（不是模板的代码都拆开）；只有头文件的模块（`src/core` 并发组件，全是模板）例外用 `.hpp`（实现在头文件里）；单测目录按 `src/` 子目录一一对应，文件名 `test_` + 被测文件名（`test/core/test_ThreadPool.cpp`、`test/deploy/test_ModelDeployImpTensorRT.cpp`） | 沿用现状，文件即类 |
 | D5 | 局部变量 snake_case，禁匈牙利前缀 | **新代码 snake_case，不使用匈牙利前缀**；存量文件保持原样、触碰到时渐进迁移 | 避免无意义的大面积 diff |
 | D6 | 缩进 2 空格 | **新代码 2 空格、禁止 Tab**；存量 tab 文件迁移期保持原样 | 同 D5 |
 
@@ -89,7 +89,7 @@ size_t szOutputCount = 1;
 
 - 头文件必须自包含（单独编译它应通过）。
 - 禁止在**头文件**中 `using namespace`；.cpp 中尽量避免，函数内 using 可接受。
-- 内联函数只在小型（≤10 行）且热点场景使用。例外：只有头文件的模块（`src/core`、`src/preprocess`）类整体写在头文件里，成员函数和函数模板隐式 inline，不受行数限制。
+- 内联函数只在小型（≤10 行）且热点场景使用。例外：只有头文件的模块（`src/core`）类和函数模板整体写在头文件里，成员函数和函数模板隐式 inline，不受行数限制。
 - 前向声明可用但不要滥用（能用 include 就 include，除非明确为了减编译依赖）。
 
 ## 5. 类与结构体
@@ -280,9 +280,10 @@ bool InitInferenceResources()
 
 ## 12. 工具链
 
-- **clang-format**：仓库提供 `.clang-format`（Google 基础 + 行宽 100），新代码提交前格式化；对存量 tab 文件运行会产生大 diff，择机统一。
+- **clang-format**：仓库提供 `.clang-format`（Google 基础 + 行宽 100），提交前格式化。全部 C++ 文件已经格式化干净，没有 tab 缩进的存量文件。
+- `.clang-format` 自带的 `SortIncludes: true` 和 Google 风格的 `FixNamespaceComments` 与第 4.2 节的 include 顺序、零注释约定不一致（会调整 include 分组、自动加 `// namespace` 注释）。格式化时用一份关掉这两项的配置副本：`clang-format --style=file:<副本路径>/.clang-format`。
 - **clang-tidy / cpplint**：建议后续接入 CI，初版不强制。
-- 构建：目标名见 README 目录树（`llmdeploy_deploy` 共享库、`ModelDeployTensorRT` 主程序、`LLMDeployTests` 单测）；`src/core`、`src/preprocess` 只有头文件，没有 CMake 目标，用到它们的目标把 `src` 加进头文件路径即可（`src/preprocess` 另需 OpenCV）；新源文件加进所在目录的 `CMakeLists.txt`；CUDA 源文件（.cu）需 `project(... CXX CUDA)`。
+- 构建：目标名见 README 目录树（`llmdeploy_deploy` / `llmdeploy_preprocess` / `llmdeploy_postprocess` / `llmdeploy_model` 四个共享库、`app_common` 静态库、`ResNet50Classify` / `YoloV8Detect` 示例程序、`LLMDeployTests` 单测）；`src/core` 只有头文件，没有 CMake 目标，用到它的目标把 `src` 加进头文件路径即可；其余模块链接对应的库，头文件路径和 OpenCV 依赖由库目标传递；新源文件加进所在目录的 `CMakeLists.txt`；CUDA 源文件（.cu）需 `project(... CXX CUDA)`。
 
 ## 13. Code Review 自检清单
 

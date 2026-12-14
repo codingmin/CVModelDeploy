@@ -1,4 +1,4 @@
-#include "preprocess/ImagePreprocess.hpp"
+#include "preprocess/ImagePreprocess.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -9,6 +9,9 @@
 #include "common/CommonDefine.h"
 
 namespace {
+
+constexpr int kTargetH = 224;
+constexpr int kTargetW = 224;
 
 cv::Mat MakeUniformBgr(int h, int w, int b, int g, int r) {
   cv::Mat img(h, w, CV_8UC3);

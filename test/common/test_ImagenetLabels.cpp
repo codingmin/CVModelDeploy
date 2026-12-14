@@ -1,4 +1,4 @@
-#include "common/CommonDefine.h"
+#include "common/ImagenetLabels.h"
 
 #include <cstdint>
 #include <string_view>
@@ -32,7 +32,7 @@ static_assert(imagenet_zh_labels[0] == std::string_view("tench, Tinca tinca"));
 static_assert(imagenet_zh_labels[999] ==
               std::string_view("toilet tissue, toilet paper, bathroom tissue"));
 
-TEST(CommonDefineTest, LabelTableMatchesImageNetClassOrder) {
+TEST(ImagenetLabelsTest, LabelTableMatchesImageNetClassOrder) {
   EXPECT_EQ(imagenet_zh_labels[0], "tench, Tinca tinca");
   EXPECT_EQ(imagenet_zh_labels[1], "goldfish, Carassius auratus");
   EXPECT_EQ(imagenet_zh_labels[389], "barracouta, snoek");
@@ -45,7 +45,7 @@ TEST(CommonDefineTest, LabelTableMatchesImageNetClassOrder) {
   EXPECT_EQ(imagenet_zh_labels[999], "toilet tissue, toilet paper, bathroom tissue");
 }
 
-TEST(CommonDefineTest, LabelTableWrappedEntriesKeepInnerSpaces) {
+TEST(ImagenetLabelsTest, LabelTableWrappedEntriesKeepInnerSpaces) {
   EXPECT_EQ(imagenet_zh_labels[180],
             "American Staffordshire terrier, Staffordshire terrier, "
             "American pit bull terrier, pit bull terrier");
@@ -64,7 +64,7 @@ TEST(CommonDefineTest, LabelTableWrappedEntriesKeepInnerSpaces) {
             "teller, ATM");
 }
 
-TEST(CommonDefineTest, LabelTableHasNoEmptyEntry) {
+TEST(ImagenetLabelsTest, LabelTableHasNoEmptyEntry) {
   for (const std::string_view label : imagenet_zh_labels) {
     EXPECT_FALSE(label.empty());
   }

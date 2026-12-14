@@ -1,0 +1,29 @@
+#ifndef LLMDEPLOY_MODEL_HELPER_H_
+#define LLMDEPLOY_MODEL_HELPER_H_
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <opencv2/core.hpp>
+
+#include "deploy/ModelDeploy.h"
+#include "model/IModel.h"
+
+namespace deploy {
+
+TensorInfo RequireImageInput(const ModelDeploy& model);
+void RequireClassOutputShape(const std::vector<int64_t>& shape);
+void RequireDetectionOutputShape(const std::vector<int64_t>& shape);
+std::vector<float> InferFloat(ModelDeploy& model, const std::vector<float>& blob,
+                              const std::vector<int64_t>& shape);
+cv::Mat ToCvMatBgr(const ImageView& view, bool own_copy = false);
+void ValidateSaveDir(const std::filesystem::path& dir);
+std::string SaveAnnotated(const std::filesystem::path& dir, const std::string& source_id,
+                          const std::function<cv::Mat()>& annotate);
+
+}
+
+#endif
