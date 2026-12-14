@@ -1,6 +1,11 @@
 # 简介
 
-通过TensorRT C++ API部署ResNet50分类和YOLOv8检测模型，输入为本地图片，每个任务一个示例程序（`ResNet50Classify`、`YoloV8Detect`），是两个独立的可执行目标。推理能力编译成动态库 `libllmdeploy_deploy.so` 对外提供：库只负责模型加载和一次前向，输入输出用类型擦除的 `Tensor` 接口表达，不依赖 OpenCV，和具体任务（分类、检测等）无关。图片预处理（`src/preprocess` → `libllmdeploy_preprocess.so`）和结果后处理（`src/postprocess` → `libllmdeploy_postprocess.so`）各是一个动态库，声明在 `.h`、实现在 `.cpp`，里面都是静态函数，同样只提供基本能力，怎么串联由调用方决定。模型库（`src/model` → `libllmdeploy_model.so`）把"一个模型怎么用"统一成接口 `IModel`：`PrepareFrame` 接收内存像素视图与来源标识（`ImageInput`）并完成该模型的预处理，不耦合文件路径；`RunFrame` 对一帧做推理和后处理并返回结果；`ResNet50`、`YoloV8` 两个类实现这个接口，构造时加载模型。并发组件（`src/core`）是只有头文件的模板。两个程序共用的应用层代码（命令行解析、读图组装 `ImageInput`、用 `InferPipeline` 把 `PrepareFrame` / `RunFrame` 串成批量、结果打印）在 `src/app/AppCommon`，每个任务的 main 文件只负责构造对应的模型类并调用。
+通过TensorRT C++ API部署ResNet50分类和YOLOv8检测模型，输入为本地图片，每个任务一个示例程序（`ResNet50Classify`、`YoloV8Detect`），是两个独立的可执行目标。
+- 推理能力编译成动态库 `libllmdeploy_deploy.so` 对外提供：库只负责模型加载和一次前向，输入输出用类型擦除的 `Tensor` 接口表达，不依赖 OpenCV，和具体任务（分类、检测等）无关。
+- 图片预处理（`src/preprocess` → `libllmdeploy_preprocess.so`）和结果后处理（`src/postprocess` → `libllmdeploy_postprocess.so`）各是一个动态库，同样只提供基本能力，怎么串联由调用方决定。
+- 模型库（`src/model` → `libllmdeploy_model.so`）把"一个模型怎么用"统一成接口 `IModel`：`PrepareFrame` 接收内存像素视图与来源标识（`ImageInput`）并完成该模型的预处理，不耦合文件路径；`RunFrame` 对一帧做推理和后处理并返回结果；`ResNet50`、`YoloV8` 两个类实现这个接口，构造时加载模型。
+- 并发组件（`src/core`）是只有头文件的模板。
+- 两个程序共用的应用层代码（命令行解析、读图组装 `ImageInput`、用 `InferPipeline` 把 `PrepareFrame` / `RunFrame` 串成批量、结果打印）在 `src/app/AppCommon`，每个任务的 main 文件只负责构造对应的模型类并调用。
 
 # 目录结构与文件用途
 
@@ -100,272 +105,6 @@ LLMDeploy/
 └── README.md
 ```
 
-# 对外使用
-
-构建产物在 `build/lib/`，共四个共享库。`src/core` 不产出库文件；`build/src/app/libapp_common.a` 是两个示例程序内部的静态库，不对外：
-
-| 库 / 头文件 | 内容 | 依赖 |
-|---|---|---|
-| `libllmdeploy_deploy.so` | `ModelDeploy` 及其 TensorRT 后端 | TensorRT (nvinfer、nvonnxparser)；CUDA Runtime 静态链入。不依赖 OpenCV |
-| `src/deploy/Tensor.h` | `DType`、`TensorInfo`、`TensorView`、`Tensor`、`MakeTensorView`、`FromTensor`，只有头文件 | 只依赖 libstdc++ / libc |
-| `libllmdeploy_preprocess.so`（`src/preprocess/ImagePreprocess.h`） | 分类图片预处理 | OpenCV (core、imgproc、imgcodecs) |
-| `libllmdeploy_preprocess.so`（`src/preprocess/Letterbox.h`） | 检测图片预处理 (letterbox) | OpenCV (core、imgproc) |
-| `libllmdeploy_postprocess.so`（`src/postprocess/YoloDetect.h`） | YOLOv8 检测输出解码 + NMS | 头文件只包含 OpenCV 的 `core.hpp` 和 `src/common/LetterboxInfo.h`，不包含预处理库的头文件；编译时要带 OpenCV 头文件；库本身不依赖另外两个库 |
-| `libllmdeploy_postprocess.so`（`src/postprocess/Visualize.h`） | 画检测框和标签 | OpenCV (core、imgproc) |
-| `src/common/LetterboxInfo.h` | `LetterboxInfo`：letterbox 的缩放比例 `gain` 和补边 `left` / `top`，预处理写入、调用方传给后处理 | 只依赖 libstdc++ / libc |
-| `src/common/CocoLabels.h`、`src/common/ImagenetLabels.h` | COCO 80 类、ImageNet-1k 1000 类标签表 | 只依赖 libstdc++ / libc |
-| `src/core/*.hpp` | `BoundedQueue` / `ThreadPool` / `PipeProducer` / `PipeConsumer` / `InferPipeline`，只有头文件 | 只依赖 libstdc++ / libc，编译时加 `-pthread` |
-| `libllmdeploy_model.so`（`src/model/IModel.h`） | 统一接口 `IModel`（`PrepareFrame` / `RunFrame`）、`PixelFormat` / `ImageView` / `ImageInput` 和纯接口基类 `FrameBase` / `ResultBase` | 头文件只依赖标准库，不包含 OpenCV；库依赖下面三个库和 OpenCV |
-| `libllmdeploy_model.so`（`src/model/ResNet50.h`、`src/model/YoloV8.h`） | `ResNet50` / `YoloV8` 两个模型类及各自的配置、帧、结果类型 | 头文件包含 OpenCV 的 `core.hpp`、`deploy/ModelDeploy.h`、`model/IModel.h`（`YoloV8.h` 另含 `postprocess/YoloDetect.h`、`common/LetterboxInfo.h`） |
-
-`src/model/ModelHelper.h` 是模型库内部用的头文件，不对外。
-
-外部程序只需要 `src` 作为头文件路径，用到哪个组件就链接哪个库。直接使用现成的模型（分类、检测）时只链接 `libllmdeploy_model.so` 一个库，见下方第一个例子和"模型库"一节。预处理和后处理两个库的头文件互不包含，共用的只有 `src/common/LetterboxInfo.h`：`Letterbox::Resize` 把缩放比例和补边写进去，调用方再传给 `YoloDetect::Decode`，所以只做后处理时不需要包含预处理库的头文件。库名以 `ll` 开头，`-l` 写法要三个 l（`-lllmdeploy_deploy`），用 `-l:` 写全名最不容易写错。
-
-通过 `IModel` 用某个模型：只包含模型的头文件，链接 `libllmdeploy_model.so`，它依赖的另外三个库和 OpenCV 由它自己带（运行时按 rpath 找）。如果像素已经来自相机、视频解码器或内存缓冲，调用方不需要链接 OpenCV（下面例子直接把像素指针装进 `ImageInput`；如果从磁盘文件读图，额外包含 `opencv2/imgcodecs.hpp` 并链接 `-lopencv_imgcodecs -lopencv_core` 即可）。OpenCV 头文件同样用 `-isystem`：
-
-```bash
-g++ -std=c++20 -I<path>/src -isystem /usr/include/opencv4 main.cpp \
-    -L<path>/build/lib -l:libllmdeploy_model.so \
-    -Wl,-rpath,<path>/build/lib -o app
-```
-
-```cpp
-#include "model/YoloV8.h"
-
-deploy::YoloV8Config config;                      // 默认 img_size 640, conf 0.25, iou 0.7, max_det 300
-config.save_dir = "runs/yolo";                    // 可选: 画框后的图存到这个目录
-deploy::YoloV8 detector("yolov8n.onnx", config);  // 构造时就从 onnx 构建 engine, 失败直接抛异常
-
-deploy::ImageInput input;                         // 借用调用方的内存像素缓冲 (支持 BGR8 / RGB8 / 带行对齐 step)
-input.image = {pixels, width, height, 3, row_stride, deploy::PixelFormat::kBGR8};
-input.source_id = "cam0_0001";                    // 可选标识: 日志前缀 & 存图文件名 (无扩展名默认补 .jpg)
-
-deploy::IModel& model = detector;                 // 所有模型都通过 IModel 使用
-std::unique_ptr<deploy::FrameBase> frame = model.PrepareFrame(input);  // letterbox 预处理 (配置 save_dir 时深拷贝原图)
-std::unique_ptr<deploy::ResultBase> result = model.RunFrame(*frame);   // 推理 + 解码 + NMS ( + 存图 )
-std::cout << result->Format() << std::endl;       // cam0_0001 -> 5 objects ... (+ saved: runs/yolo/cam0_0001.jpg)
-```
-
-这条命令没有写 `-lopencv_*`：上面的代码没有直接调用 OpenCV 的函数（`cv::imread`、`cv::Mat::empty()` 这类也算），需要时再加上自己用到的 OpenCV 库。只用底层能力、不经过模型类时，按下面两段做。
-
-只用 `ModelDeploy` 时不需要图片预处理、流水线或 GPU 相关头文件，只包含 `deploy/ModelDeploy.h`：
-
-```bash
-g++ -std=c++20 -I<path>/src main.cpp \
-    -L<path>/build/lib -l:libllmdeploy_deploy.so -pthread \
-    -Wl,-rpath,<path>/build/lib -o app
-```
-
-```cpp
-#include "deploy/ModelDeploy.h"
-
-deploy::ModelDeploy model;                          // 构造即可用, 没有配置项, 后端固定 TensorRT
-model.LoadModel("model.onnx", {{1, 3, 224, 224}});  // 输入是动态维度的 onnx 必须给 input_shapes
-
-std::vector<deploy::TensorInfo> inputs = model.InputInfos();    // 每个输入的 name / dtype / shape
-std::vector<deploy::TensorInfo> outputs = model.OutputInfos();  // 每个输出的 name / dtype / shape
-std::vector<float> blob = /* 应用层按 inputs[0].shape 准备好的数据 */;
-std::vector<deploy::Tensor> result = model.Inference({deploy::MakeTensorView(blob, inputs[0].shape)});
-std::vector<float> logits = deploy::FromTensor<float>(result[0]);
-```
-
-用到图片预处理或后处理时再链接对应的库，并带上 OpenCV 头文件和自己调用到的 OpenCV 库。OpenCV 头文件用 `-isystem`：GCC 13 下用 `-I` 会在本机 OpenCV 的头文件里报一批 `-Wdeprecated-enum-enum-conversion` 警告。
-
-```bash
-g++ -std=c++20 -I<path>/src -isystem /usr/include/opencv4 main.cpp \
-    -L<path>/build/lib -l:libllmdeploy_preprocess.so -l:libllmdeploy_postprocess.so \
-    -lopencv_imgcodecs -lopencv_imgproc -lopencv_core \
-    -Wl,-rpath,<path>/build/lib -o app
-```
-
-- 调用顺序：构造 → `LoadModel` → `InputInfos` / `OutputInfos` / `Inference`。加载成功之前这三个方法都抛 `runtime_error`（engine 还没建好）；`LoadModel` 失败（如路径不存在）后对象还能再次加载。
-- `LoadModel` 只生效一次：成功之后再调用直接返回，不会换模型。
-- `LoadModel(model_path, input_shapes = {})`：`input_shapes` 按 onnx 输入顺序给出每个输入的固定 shape。onnx 的输入维度全是固定值时可以不传；有动态维度（如本仓库 ResNet50 的 `pixel_values [-1,-1,-1,-1]`）必须传，否则抛 `runtime_error` 并提示 `needs input_shapes`。维度个数要和 onnx 一致、每个维度 >= 1、onnx 里已经固定的维度不能改，否则抛异常。库只建一个 kMIN = kOPT = kMAX 的优化 profile，不支持动态 batch。
-- 用的 GPU 是调用 `LoadModel` 时该线程的当前设备（多卡时先 `cudaSetDevice` 再加载，或用 `CUDA_VISIBLE_DEVICES`）。`Inference` 时线程的当前设备与加载时不一致抛 `runtime_error`。多卡路径没有在多卡机器上验证。
-- `Inference` 不是线程安全的：同一个 `ModelDeploy` 同一时刻只能有一个线程调用。放在流水线里时由单线程的消费端调用。
-- 新增后端：继承 `ModelDeployImpBase` 实现全部四个方法；要让 `ModelDeploy` 用新后端，改 `ModelDeploy::ModelDeploy()` 里创建的后端类型。自定义后端不经过 `ModelDeploy`，直接使用。
-- `ModelDeployImpBase.h`、`ModelDeployImpTensorRT.h` 是库内部头，后者需要 TensorRT / CUDA 头路径。
-
-# Tensor 接口
-
-`src/deploy/Tensor.h` 用类型擦除描述一块数据，库不关心它是图片、文本还是别的。`DType` 目前覆盖 f32 / f16 / i8 / i32 / i64 / bool；后端遇到不支持的 dtype（如 fp8）在加载时抛异常。
-
-| 类型 | 用途 | 内存归属 |
-|---|---|---|
-| `TensorInfo` | `name` + `dtype` + `shape`，`InputInfos()` / `OutputInfos()` 的返回值 | - |
-| `TensorView` | `dtype` + `shape` + `const void* data`，`Inference` 的输入 | 借用调用方的内存，不拷贝 |
-| `Tensor` | `dtype` + `shape` + `std::vector<std::byte> data`，`Inference` 的输出 | 拥有数据 |
-
-```cpp
-std::vector<float> blob = ...;                                          // 按 InputInfos()[0].shape 准备
-deploy::TensorView view = deploy::MakeTensorView(blob, inputs[0].shape); // 元素个数与 shape 不符抛 invalid_argument
-std::vector<deploy::Tensor> outputs = model.Inference({view});          // 顺序、个数与 InputInfos() 一致
-std::vector<float> logits = deploy::FromTensor<float>(outputs[0]);       // dtype 不是 f32 抛 runtime_error
-```
-
-- `MakeTensorView(values, shape)` 只接受 `float` / `int8_t` / `int32_t` / `int64_t` 的 `std::vector`；其他类型（含 bool）直接填 `TensorView` 的三个字段。
-- `Inference` 入参检查：个数、dtype、shape 与 `InputInfos()` 不一致，或 `data` 为空，都抛 `runtime_error`，消息带张量名和期望值/实际值。
-- `Inference` 只有这一个形式，没有 `vector<float>` 的便捷重载。单输入单输出的分类模型，`MakeTensorView` → `Inference` → `FromTensor<float>` 这三步每个应用都要写，可以在调用方包成一个函数（模型库内部 `src/model/ModelHelper.cpp` 里的 `InferFloat`，`ResNet50` / `YoloV8` 共用；单测里有同名的测试辅助函数）。库不提供这个封装：它对多输入、多输出或非 f32 的模型不成立，而 `ModelDeploy` 只放任何后端、任何模型都能实现的函数。
-- 元素个数与 shape 不符在 `MakeTensorView` 这一步抛 `invalid_argument`，不进入库。
-- 输出数据在库的 pinned 缓冲里，`Tensor` 是它的一份拷贝。
-
-# engine 构建
-
-`LoadModel` 每次调用都从 onnx 构建 engine（ResNet50 本机约 20 秒，YOLOv8n 约 48 秒），engine 只在内存里，进程结束即丢弃，不写任何文件。库里暂不提供 engine 缓存，也没有加载 / 保存 engine 的接口：这类接口是 TensorRT 专属的形状（显卡 + TensorRT 版本），等上线需要缩短启动时间或接入第二个后端时再按实际需求加。
-
-ResNet50 的 onnx 输入是动态维度，`LoadModel` 要传 `input_shapes`，所以分类程序用 `--imgsz` 决定输入边长（默认 224）。YOLOv8 的 onnx 输入是固定尺寸（官方导出默认 640），onnx 里固定的维度不能改：`--imgsz` 和 onnx 不一致时 `LoadModel` 在构建 engine 之前就抛异常，例如
-
-```text
-error: ModelDeployImpTensorRT::LoadModel: dim 2 of input images is fixed to 640 by the onnx file, got 224
-```
-
-# 模型库（IModel）
-
-`libllmdeploy_model.so`（`src/model/`）把每个具体模型收成同一个接口 `deploy::IModel`，应用层只面对 `IModel` 与内存图像输入 `ImageInput`，不需要知道模型怎么预处理、怎么解码；`IModel.h` 只依赖标准库，不包含 OpenCV：
-
-```cpp
-enum class PixelFormat { kBGR8, kRGB8 };
-
-struct ImageView {
-  const uint8_t* data = nullptr;
-  int width = 0;
-  int height = 0;
-  int channels = 3;
-  size_t step = 0;                          // 行字节步长; 0 表示紧凑排布 (width * channels)
-  PixelFormat format = PixelFormat::kBGR8;
-};
-
-struct ImageInput {
-  ImageView image;
-  std::string source_id;                    // 可选来源标识 (文件路径、相机帧号、请求 ID 等)
-};
-
-struct FrameBase {
-  virtual ~FrameBase();
-};
-
-struct ResultBase {
-  virtual ~ResultBase();
-  virtual std::string Format() const = 0;   // 结果文本 (含可选 source_id 前缀和存图提示)
-};
-
-class IModel {
- public:
-  virtual std::unique_ptr<FrameBase> PrepareFrame(const ImageInput& input) const = 0;
-  virtual std::unique_ptr<ResultBase> RunFrame(FrameBase& frame) = 0;
-};
-```
-
-- 读图与预处理解耦：`PrepareFrame(const ImageInput&)` 只接受内存像素视图 `ImageView`（借用调用方缓冲，与 `TensorView` 对称，不拥有内存）和可选的 `source_id`，不负责磁盘读图或视频解码；调用方可以传 `cv::imread` 读出的图片、相机/视频帧、ROS 图像或共享内存。`ImageView` 无效（空指针、非正宽高、通道数不是 3、非零 `step < width * channels`、未知 `PixelFormat`）时抛 `invalid_argument`。
-- `FrameBase` / `ResultBase` 是纯接口基类：不放数据成员，由各模型在具体子类（`ResNet50Frame` / `ResNet50Result`、`YoloV8Frame` / `YoloV8Result`）中自行定义所需字段（包括各自需要的 `source_id`、`note` 等）；`ResultBase` 只保留 `Format() const = 0`，有存图提示时由 `Format()` 一并拼在末尾，无 `source_id` 时省略 `"<source_id> -> "` 前缀。
-- 只定义 `PrepareFrame` / `RunFrame` 两个方法，不内置流水线或批量推理：单张直接调还是多线程批量跑、线程数和队列容量怎么配、解码失败是跳过还是中止，都留给外部决定（示例程序里的装配见下一节的 `app::RunSingle` / `app::RunBatch`）。
-- 构造即加载：`ResNet50(model_path, config)` / `YoloV8(model_path, config)` 在构造函数里先校验配置（如 `img_size >= 1`、`conf` / `iou` 在 `[0, 1]`、`max_det >= 1`、`save_dir` 不是已有文件），再调 `ModelDeploy::LoadModel` 构建 engine 并校验输入输出形状；构造成功即可调用 `PrepareFrame` / `RunFrame`，对象没有"未加载"状态。
-- 线程安全与生命周期：`PrepareFrame` 是 `const` 方法、不改对象状态，可由多个生产线程并发调用；未配置 `save_dir` 时 `kBGR8` 视图零拷贝包装并立即完成预处理，配置了 `save_dir` 时在 `PrepareFrame` 内深拷贝原图（`kRGB8` 转 BGR 时本身会生成独立缓冲），确保 `FrameBase` 跨线程送入消费端后不依赖调用方原始像素内存。`RunFrame` 内部调 `ModelDeploy::Inference`，不是线程安全的，同一实例同一时刻只允许一个线程调用（放在流水线里由单线程消费端调用）。
-- 类型擦除与类型检查：`RunFrame` 里用 `dynamic_cast` 核对帧类型，把其他模型的帧传进来会抛 `invalid_argument`。需要结构化结果（如 `class_index`、`detections`、`note`）时，调用方对返回值 `dynamic_cast` 即可。
-- 两个模型的默认配置与额外查询：
-  - `ResNet50`：`ResNet50Config{img_size = 224, save_dir = ""}`，`InputShape()`；输出要求元素个数为 1000（ImageNet），`save_dir` 非空时 `PrepareFrame` 保留原图副本、`RunFrame` 立刻画标签存图并把提示写进 `result->note`（同时体现在 `Format()` 输出中）。
-  - `YoloV8`：`YoloV8Config{img_size = 640, conf = 0.25f, iou = 0.7f, max_det = 300, save_dir = ""}`，`InputShape()` / `ClassNames()`（80 类时是 COCO 标签表，否则为空）；输出要求 `[1, 4 + classes, anchors]`；`save_dir` 非空时画框存图。
-  - 存图文件名取 `source_id` 的文件名部分，没有扩展名时默认补 `.jpg`；如果 `source_id` 为空、`.`、`..` 或以 `/` 结尾导致无法生成有效文件名，抛 `invalid_argument`。
-- 接入新模型：继承 `IModel`（以及自己的帧和结果子类）实现 `PrepareFrame` / `RunFrame` 即可复用应用层的 `app::RunSingle` / `app::RunBatch` / `app::RunModel`，不用改流水线代码。
-
-# 推理流水线结构
-
-```text
-图片路径 --> PipeProducer (ThreadPool, 默认 8 线程: cv::imread + IModel::PrepareFrame)
-        --> BoundedQueue (pipe, 默认容量 16)
-        --> PipeConsumer (单线程: IModel::RunFrame)
-```
-
-三段由 `InferPipeline<Input, Item>` 一个类接起来并管生命周期。`Input` 是 `Submit` 进去的类型（示例程序里是图片路径），`Item` 是在 pipe 里流动的类型。应用层里 `Item` 统一是 `std::unique_ptr<deploy::FrameBase>`，不依赖具体模型的帧结构（具体帧里只在配置了 `save_dir` 时保留原图副本，消费完随 `FrameBase` 析构释放）：
-
-```cpp
-deploy::InferPipeline<std::string, std::unique_ptr<deploy::FrameBase>> pipeline;
-pipeline.SetPipe(queue_cap);                        // 或 SetPipe(std::make_shared<Queue>(...))
-pipeline.SetProducer(workers, [&model](const std::string& path)
-                                  -> std::optional<std::unique_ptr<deploy::FrameBase>> {
-  const cv::Mat image = cv::imread(path, cv::IMREAD_COLOR);
-  if (image.empty()) {
-    std::cout << "warn: decode failed, skip frame: " << path << std::endl;
-    return std::nullopt;                            // 解码失败: 跳过这一条
-  }
-  deploy::ImageInput input{{image.data, image.cols, image.rows, image.channels(), image.step,
-                            deploy::PixelFormat::kBGR8},
-                           path};
-  return model.PrepareFrame(input);                 // 该模型的预处理 (多线程并发; 异常不吞掉, 交由 WaitStop 重抛)
-});
-pipeline.SetConsumer([&model, &results](std::unique_ptr<deploy::FrameBase> frame) {
-  results.push_back(model.RunFrame(*frame));        // 推理 + 后处理 ( + 存图 ), 单线程串行
-});
-pipeline.Start();
-for (const std::string& path : image_paths) {
-  pipeline.Submit(path);
-}
-pipeline.WaitStop();                                // 等两端都结束; 有异常原样重抛
-```
-
-`src/app/AppCommon.h` 把这段装配封装成非模板函数 `app::RunBatch(model, paths, results, workers, queue_cap)`（另有单张入口 `app::RunSingle` 和根据张数分派并打印结果的 `app::RunModel`）。两个示例程序（`ClassifyMain.cpp` / `DetectMain.cpp`）只需解析参数、构造 `ResNet50` 或 `YoloV8`，再调用 `app::RunModel(model, image_paths)`：
-
-```cpp
-deploy::ResNet50 model(command_line.model_path, config);
-app::RunModel(model, command_line.image_paths);
-```
-
-- 库里没有批量入口：`ModelDeploy` 只有一次 `Inference`，`IModel` 也只有 `PrepareFrame` / `RunFrame`，批量 = 应用层用 `InferPipeline` 把读图、`PrepareFrame` 和 `RunFrame` 装配起来。文件解码失败由生产端打 warn 并跳过，不中断整批；`PrepareFrame` 抛出的异常或自定义 `IModel` 返回空指针则直接上报，由 `RunSingle` / `RunBatch` 抛给调用方而不吞掉。
-- 结果行在批量结束后由主线程统一打印。带 `--save-dir` 时消费端推理完一帧立刻画框存图，原图随 `FrameBase` 释放，不会整批积压在内存里；存图耗时计入批量耗时，`saved:` 和 `warn: already exists` 两类提示跟随该帧的结果行一起打印。
-- `make_item` 返回 nullopt 或抛异常：nullopt 表示跳过这一条；抛异常表示整批失败。
-- 调用顺序：`SetPipe` / `SetProducer` / `SetConsumer` 只能在 `Start()` 之前，三者缺一 `Start()` 抛 `invalid_argument`；`Start()` 只能调一次；`Submit()` 只能在 `Start()` 之后、`WaitStop()` 之前，否则抛 `logic_error`。
-- `WaitStop()`：先等生产端（`PipeProducer::WaitStop`）、再等消费端（`PipeConsumer::WaitStop`），返回或抛异常时两端线程都已结束，之后可以释放 handler 捕获的资源。未 `Start()` 或已结束时再调是空操作。
-- 出错：生产端异常优先重抛；此时消费端若也有异常，由 `PipeConsumer` 析构报到 `cerr`。消费端挂掉后剩余生产任务直接跳过，不再解码。
-- 析构等于中止：不调 `WaitStop()` 直接析构，不再接收数据，在跑的生产任务跑完但产出丢弃，已在 pipe 里的数据仍会被消费端处理完，没被重抛的异常打到 `cerr`，析构不抛异常。
-- 并发要求：`make_item` 会被多个 worker 并发调用，必须线程安全；除 `make_item` 和 handler 外，所有方法由同一线程调用，不要在 handler 里调 `WaitStop()`。
-- 推理在消费端的线程里执行。单卡机器上没有问题；多卡且模型加载在非 0 号卡时，新线程的当前设备是 0，`Inference` 会因设备不一致抛异常（未在多卡机器上验证）。
-- 换队列类型：`InferPipeline` 的第三个模板参数、`PipeProducer` / `PipeConsumer` 的第二个模板参数是队列类型，默认 `BoundedQueue<T>`。自定义队列按所在一端提供方法即可：生产端要 `Push(T)`、`IsClosed()`、`Close()`，消费端要 `Pop()`（返回 optional，`nullopt` 表示流结束）和 `Close()`；两端的 `Close()` 都要线程安全且幂等，因为持有者线程和组件内部线程都会调它。
-- 直接使用底层组件 `PipeProducer` / `PipeConsumer` 时，`InferPipeline` 内部保证的两条顺序要自己保证：pipe 先于两端构造；生产端 `WaitStop()` 之后再消费端 `WaitStop()`。
-- `PipeProducer::Submit` 和 `ThreadPool::Submit` 的参数是任意可调用对象，属于函数模板，不返回值（没有 future）；`InferPipeline::Submit` 传给它的 lambda 按移动捕获持有 `Input`，所以 `Input` 可以是只移动类型。
-- 三个组件的等待函数都叫 `WaitStop()`，都不返回值，任务成败由异常表达。`ThreadPool::WaitStop()`：不再接收任务，跑完所有已排队的任务，join 全部 worker，然后重抛任务异常（保留原始类型；多个任务失败时抛最早提交的那个；只抛一次，再调不抛）；之后 `Submit` 抛 `logic_error`。析构做同样的事但不抛，任务异常被丢弃。
-- `PipeProducer::WaitStop()`：先等线程池，再关闭输出 pipe；有任务出错也是先关闭 pipe 再重抛。`PipeConsumer::WaitStop()`：先关闭输入 pipe（读完已入队的数据后 `Pop` 返回 nullopt），再等循环线程结束；handler 抛异常时管道已被关闭，异常原样重抛，只抛一次。
-
-# 检测预处理与后处理
-
-YOLOv8 检测用到的预处理和后处理是 `libllmdeploy_preprocess` / `libllmdeploy_postprocess` 里的静态函数（声明在 `.h`，实现在 `.cpp`），和 `ModelDeploy` 一样只提供最基本的能力，怎么串联由调用方决定。三个函数的规则与 Ultralytics 8.4 导出 onnx 时的约定一致，官方 onnx 不需要改预处理和后处理：
-
-```cpp
-#include "postprocess/YoloDetect.h"
-#include "preprocess/Letterbox.h"
-
-deploy::LetterboxInfo letterbox;
-const cv::Mat padded = deploy::Letterbox::Resize(image, 640, letterbox);  // 等比缩放 + 补边
-const std::vector<float> blob = deploy::Letterbox::ToBlob(padded);        // RGB、CHW、/255
-std::vector<float> output = /* blob 送进 Inference 后 FromTensor<float> 的结果 */;
-const std::vector<deploy::Detection> detections = deploy::YoloDetect::Decode(
-    output, 80, 8400, letterbox, image.size(), 0.25f, 0.7f, 300);
-deploy::Visualize::DrawDetections(canvas, detections, labels);            // labels 见下方
-```
-
-`Detection` 是原图像素坐标的 `x1` / `y1` / `x2` / `y2`、分数 `score`、类别下标 `class_index`（从 0 开始），按分数从高到低排列。`labels` 是 `std::vector<std::string_view>`，80 类的模型可以直接用 `common/CocoLabels.h` 里的 `coco_labels`（`std::array<std::string_view, 80>`）。
-
-- `Letterbox::Resize(image, target, info)`：比例 r = min(target / 高, target / 宽)，缩放后的宽高取整（四舍六入五取偶，和 Python 的 `round` 一致）；左侧和上侧补 `round((target - new) / 2 - 0.1)`，其余补在右侧和下侧，所以多出的那 1 个像素落在右边或下边；补边值 114，插值 INTER_LINEAR。`info.gain` = r，`info.left` / `info.top` = 左侧和上侧的补边宽度，后处理还原坐标要用。`LetterboxInfo` 定义在 `common/LetterboxInfo.h`，预处理和后处理都只包含这一个头文件。空图或 `target < 1` 抛 `runtime_error`。
-- `Letterbox::ToBlob(image)`：BGR → RGB，HWC → CHW，除以 255，输出 `vector<float>`；要求非空的 3 通道图，否则抛 `runtime_error`。
-- `YoloDetect::Decode(output, num_classes, num_anchors, letterbox, original_size, conf, iou, max_det)`：`output` 是 `[1, 4 + num_classes, num_anchors]` 按行展开的一维数组，前 4 行是 letterbox 图上的 cx / cy / w / h，之后每行是一个类别的分数（YOLOv8 没有单独的 objectness）。
-  - 每个 anchor 只取分数最大的类别，分数 `> conf` 才成为候选（等于不算）。
-  - 候选按分数从高到低（分数相同按 anchor 顺序），同类之间贪心 NMS：与某个已保留框的 IoU `> iou` 的被抑制（等于不抑制），不同类别互不影响；最多保留 `max_det` 个；候选超过 30000 个时只处理分数最高的 30000 个。
-  - 坐标还原：`(x - left) / gain`，再裁剪到原图范围内。
-  - 类别数或 anchor 数 < 1、`output` 的大小和参数对不上、阈值不在 [0, 1]、`max_det < 1`，都抛 `invalid_argument`。
-- `Visualize::DrawDetections(image, detections, labels)`：每个类别一种颜色（6 色循环，`ClassColor`），线宽为图片短边 / 400（至少 1 像素）；标签（`FormatLabel`：`类别名 分数`，没有类别名时 `class 下标 分数`）写在框的上方，框贴着图片顶部时写在框内。越出图片的框裁剪后再画，完全在图外的不画。`DrawLabel` 保证标签整体落在图内。两个函数遇到空图抛 `runtime_error`。
-
-和 Ultralytics 的一致性（用 Ultralytics 8.4.48 + onnxruntime，对同一个 onnx 跑 16 张图：横图、竖图、奇数尺寸、近方形、极小、1920x1080、超宽、灰度、带 alpha 通道等）：
-
-- 送进模型的输入张量和 Ultralytics 逐位相同（16 张图最大差值都是 0），即 `Letterbox::Resize` + `ToBlob` 与 Ultralytics 的 LetterBox 预处理逐像素一致。
-- 检测结果的数量和类别顺序 16 张图全部一致；分数差不超过 1.8e-3，框坐标差不超过 0.28 像素，这部分来自 TensorRT 与 onnxruntime 的数值差异。
-- 把 Ultralytics 的原始输出交给 `YoloDetect::Decode`，得到的框和分数与 Ultralytics 自己的结果差不超过 1.3e-6，即后处理规则等价。
-- 单测 `YoloDetectGpuTest.EndToEndDetectsTheBusImageWithTensorRT` 把 bus.jpg 的 5 个参考框（同样来自 Ultralytics）固化为回归断言，坐标容差 3 像素、分数容差 0.03。
-
-限制：
-
-- 只支持检测模型（YOLOv8 detect 导出的 onnx）。seg / pose / obb 的输出是 `[1, 4 + 类别数 + 额外行数, anchor 数]`，形状上和检测区分不了，结果不保证正确。
-- 两个示例程序只处理单输入、单输出、f32、NCHW 3 通道的模型；fp16 导出的 onnx 会被拒绝并提示 `export the model without half precision`。
-- 官方 `yolov8n.onnx` 及其权重来自 Ultralytics，遵循 AGPL-3.0（Ultralytics 提供商业授权），商用前自行评估。
 
 # 快速运行
 
@@ -506,6 +245,10 @@ LLMDEPLOY_ONNX_MODEL=/path/to/model.onnx LLMDEPLOY_YOLO_ONNX=/path/to/yolov8n.on
 ```
 
 `run_all.sh` 只给 ctest 传 ResNet50 的模型路径，只运行分类程序 `ResNet50Classify`；检测程序 `YoloV8Detect` 需要单独运行。要同时跑 YOLO 的 GPU 用例，在环境里设 `LLMDEPLOY_YOLO_ONNX` 即可（ctest 会继承环境变量）。
+
+# 结果展示
+<img width="810" height="1080" alt="bus" src="https://github.com/user-attachments/assets/2e5eaf5a-1c4c-4863-b9ff-5d62d278625b" />
+<img width="1280" height="1280" alt="fishOne" src="https://github.com/user-attachments/assets/0a80f5c3-53d9-4d1c-9681-0da8d7e79b52" />
 
 # 参考
 
