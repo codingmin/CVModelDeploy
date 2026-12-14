@@ -26,10 +26,10 @@ jobs:
           rm -f /tmp/cuda-keyring.deb
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cuda-cudart-dev-12-8 libnvinfer-dev libnvonnxparsers-dev
+            cuda-cudart-dev-12-8 cuda-nvcc-12-8 libnvinfer-dev libnvonnxparsers-dev
 
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCVMODELDEPLOY_BUILD_TESTS=ON
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCVMODELDEPLOY_BUILD_TESTS=ON -DCUDAToolkit_ROOT=/usr/local/cuda-12.8
 
       - name: Build
         run: cmake --build build -j"$(nproc)"
