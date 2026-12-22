@@ -44,8 +44,10 @@ TEST(ResNet50Test, ConfigAndStructsHaveExpectedDefaults) {
   const deploy::ResNet50Config config;
   EXPECT_EQ(config.img_size, deploy::ResNet50::kDefaultImgSize);
   EXPECT_EQ(config.img_size, 224);
-  EXPECT_TRUE(config.engine_cache.enabled);
-  EXPECT_TRUE(config.engine_cache.dir.empty());
+  EXPECT_EQ(config.engine.precision, deploy::Precision::kFP32);
+  EXPECT_EQ(config.engine.builder_opt_level, 3);
+  EXPECT_TRUE(config.engine.engine_cache.enabled);
+  EXPECT_TRUE(config.engine.engine_cache.dir.empty());
   EXPECT_TRUE(config.save_dir.empty());
 
   const deploy::ResNet50Frame frame;

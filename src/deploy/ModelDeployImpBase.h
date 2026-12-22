@@ -21,8 +21,8 @@ class ModelDeployImpBase {
   ModelDeployImpBase& operator=(ModelDeployImpBase&&) = delete;
 
   virtual void LoadModel(const std::string& model_path,
-                         const std::vector<std::vector<int64_t>>& input_shapes, Precision precision,
-                         const EngineCacheOptions& engine_cache) = 0;
+                         const std::vector<std::vector<int64_t>>& input_shapes,
+                         const EngineOptions& options) = 0;
   virtual std::vector<TensorInfo> InputInfos() const = 0;
   virtual std::vector<TensorInfo> OutputInfos() const = 0;
   virtual bool LoadedFromCache() const = 0;

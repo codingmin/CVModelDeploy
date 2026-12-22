@@ -52,7 +52,7 @@ ResNet50::ResNet50(const std::string& model_path, ResNet50Config config)
   }
   ValidateSaveDir(m_config.save_dir);
   m_model.LoadModel(model_path, {{1, kChannelNum, m_config.img_size, m_config.img_size}},
-                    Precision::kFP32, m_config.engine_cache);
+                    m_config.engine);
   const TensorInfo input = RequireImageInput(m_model);
   RequireClassOutputShape(m_model.OutputInfos().front().shape);
   m_input_shape = input.shape;

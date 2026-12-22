@@ -26,8 +26,8 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
   ModelDeployImpTensorRT& operator=(ModelDeployImpTensorRT&&) = delete;
 
   void LoadModel(const std::string& model_path,
-                 const std::vector<std::vector<int64_t>>& input_shapes, Precision precision,
-                 const EngineCacheOptions& engine_cache) override;
+                 const std::vector<std::vector<int64_t>>& input_shapes,
+                 const EngineOptions& options) override;
   std::vector<TensorInfo> InputInfos() const override;
   std::vector<TensorInfo> OutputInfos() const override;
   bool LoadedFromCache() const override { return m_loaded_from_cache; }

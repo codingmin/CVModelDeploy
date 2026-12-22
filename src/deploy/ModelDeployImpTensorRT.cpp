@@ -26,7 +26,6 @@ namespace deploy {
 namespace {
 
 constexpr size_t kWorkspaceBytes = 1ULL << 30;
-constexpr int kBuilderOptimizationLevel = 3;
 
 std::string Describe(const nvinfer1::Dims& dims) {
   return ToString(std::vector<int64_t>(dims.d, dims.d + dims.nbDims));
@@ -156,16 +155,16 @@ std::string TensorrtVersion() {
 
 EngineCacheKey MakeCacheKey(const std::string& model_path,
                             const std::vector<std::vector<int64_t>>& input_shapes,
-                            Precision precision, int device_id) {
+                            const EngineOptions& options, int device_id) {
   const std::filesystem::path path(model_path);
   EngineCacheKey key;
   key.model_stem = path.stem().string();
   key.onnx_hash = Sha256FileHex(path);
-  key.precision = precision;
+  key.precision = options.precision;
   key.shapes = input_shapes;
   key.device = DescribeDevice(device_id);
   key.tensorrt_version = TensorrtVersion();
-  key.opt_level = kBuilderOptimizationLevel;
+  key.opt_level = options.builder_opt_level;
   return key;
 }
 
@@ -173,11 +172,17 @@ EngineCacheKey MakeCacheKey(const std::string& model_path,
 
 void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
                                        const std::vector<std::vector<int64_t>>& input_shapes,
-                                       Precision precision,
-                                       const EngineCacheOptions& engine_cache) {
+                                       const EngineOptions& options) {
+  const Precision precision = options.precision;
   if (precision != Precision::kFP32 && precision != Precision::kFP16) {
     throw std::invalid_argument("ModelDeployImpTensorRT::LoadModel: unsupported precision " +
                                 std::to_string(static_cast<int>(precision)));
+  }
+  if (options.builder_opt_level < kMinBuilderOptimizationLevel ||
+      options.builder_opt_level > kMaxBuilderOptimizationLevel) {
+    throw std::invalid_argument(
+        "ModelDeployImpTensorRT::LoadModel: unsupported builder optimization level " +
+        std::to_string(options.builder_opt_level));
   }
   if (m_engine) {
     return;
@@ -186,9 +191,10 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
   CreateRuntime();
 
   std::optional<EngineCache> cache;
-  if (engine_cache.enabled) {
+  if (options.engine_cache.enabled) {
     const std::filesystem::path model_dir = std::filesystem::path(model_path).parent_path();
-    cache.emplace(engine_cache, MakeCacheKey(model_path, input_shapes, precision, m_device_id),
+    cache.emplace(options.engine_cache,
+                  MakeCacheKey(model_path, input_shapes, options, m_device_id),
                   model_dir.empty() ? std::filesystem::path(".") : model_dir);
     std::vector<std::byte> bytes;
     std::filesystem::path source;
@@ -231,6 +237,7 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
         "ModelDeployImpTensorRT::LoadModel: Failed to create TensorRT builder config");
   }
   config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, kWorkspaceBytes);
+  config->setBuilderOptimizationLevel(options.builder_opt_level);
   if (precision == Precision::kFP16) {
 // Deprecated in TRT 10.12 in favour of strongly typed FP16 ONNX files, but still the only way
 // to let the builder pick FP16 tactics for an FP32 ONNX while keeping FP32 io tensors.

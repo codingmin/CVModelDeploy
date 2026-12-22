@@ -57,9 +57,24 @@ TEST(ModelDeployTest, OutputInfosBeforeLoadModelThrows) {
 
 TEST(ModelDeployTest, LoadModelRejectsUnsupportedPrecisionBeforeLoading) {
   deploy::ModelDeploy model;
-  const std::string message = CatchInvalidArgument(
-      [&] { (void)model.LoadModel("/nonexistent/x.onnx", {}, static_cast<deploy::Precision>(7)); });
+  const std::string message = CatchInvalidArgument([&] {
+    (void)model.LoadModel("/nonexistent/x.onnx", {},
+                          deploy::EngineOptions{static_cast<deploy::Precision>(7), 3, {}});
+  });
   EXPECT_EQ(message, "ModelDeployImpTensorRT::LoadModel: unsupported precision 7");
+}
+
+TEST(ModelDeployTest, LoadModelRejectsUnsupportedOptimizationLevelBeforeLoading) {
+  deploy::ModelDeploy model;
+  for (int level : {-1, 6}) {
+    const std::string message = CatchInvalidArgument([&] {
+      deploy::EngineOptions options;
+      options.builder_opt_level = level;
+      (void)model.LoadModel("/nonexistent/x.onnx", {}, options);
+    });
+    EXPECT_EQ(message, "ModelDeployImpTensorRT::LoadModel: unsupported builder optimization " +
+                           std::string("level ") + std::to_string(level));
+  }
 }
 
 TEST(ModelDeployTest, PrecisionToString) {

@@ -120,6 +120,16 @@ std::string CatchRuntimeError(Action&& action) {
   return {};
 }
 
+template <class Action>
+std::string CatchInvalidArgument(Action&& action) {
+  try {
+    action();
+  } catch (const std::invalid_argument& e) {
+    return e.what();
+  }
+  return {};
+}
+
 void PrintBatchThroughput(const std::string& tag, int frame_count, double ms) {
   std::cout << "[" << tag << "] " << frame_count << " imgs in " << ms << " ms  ("
             << frame_count * 1000.0 / ms << " img/s)" << std::endl;
@@ -251,8 +261,22 @@ std::vector<std::string> EngineFileNames(const std::filesystem::path& dir) {
   return names;
 }
 
-deploy::EngineCacheOptions CacheIn(const std::filesystem::path& dir) {
-  return {true, dir};
+deploy::EngineOptions CacheIn(const std::filesystem::path& dir) {
+  deploy::EngineOptions options;
+  options.engine_cache.dir = dir;
+  return options;
+}
+
+deploy::EngineOptions Fp16In(const std::filesystem::path& dir) {
+  deploy::EngineOptions options = CacheIn(dir);
+  options.precision = deploy::Precision::kFP16;
+  return options;
+}
+
+deploy::EngineOptions DisabledIn(const std::filesystem::path& dir) {
+  deploy::EngineOptions options = CacheIn(dir);
+  options.engine_cache.enabled = false;
+  return options;
 }
 
 class ScopedEnv {
@@ -310,7 +334,7 @@ TEST(ModelDeployImpTensorRTTest, EngineCacheStoresThenReloadsAndRebuildsACorrupt
   const std::filesystem::path dir = TestCacheDir();
   ASSERT_TRUE(EngineFileNames(dir).empty());
   deploy::ModelDeploy built;
-  built.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, CacheIn(dir));
+  built.LoadModel(model_path, kInputShapes, CacheIn(dir));
   EXPECT_FALSE(built.LoadedFromCache());
   ASSERT_EQ(EngineFileNames(dir).size(), 1u);
   const std::vector<float> logits =
@@ -318,7 +342,7 @@ TEST(ModelDeployImpTensorRTTest, EngineCacheStoresThenReloadsAndRebuildsACorrupt
   ExpectValidPrediction(logits, "built");
 
   deploy::ModelDeploy cached;
-  cached.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, CacheIn(dir));
+  cached.LoadModel(model_path, kInputShapes, CacheIn(dir));
   EXPECT_TRUE(cached.LoadedFromCache());
   EXPECT_EQ(EngineFileNames(dir).size(), 1u);
   ExpectNear(InferFloat(cached, LoadImageBlob(cached), ImageInput(cached).shape), logits, 1e-6f);
@@ -334,7 +358,7 @@ TEST(ModelDeployImpTensorRTTest, EngineCacheStoresThenReloadsAndRebuildsACorrupt
     out.write(head.data(), static_cast<std::streamsize>(head.size()));
   }
   deploy::ModelDeploy repaired;
-  repaired.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, CacheIn(dir));
+  repaired.LoadModel(model_path, kInputShapes, CacheIn(dir));
   EXPECT_FALSE(repaired.LoadedFromCache());
   EXPECT_GT(std::filesystem::file_size(engine), 1u << 20);
   const std::vector<float> rebuilt =
@@ -347,7 +371,7 @@ TEST(ModelDeployImpTensorRTTest, EngineCacheStoresThenReloadsAndRebuildsACorrupt
   EXPECT_EQ(Top1Index(rebuilt), Top1Index(logits));
   EXPECT_LT(max_abs_diff, kRebuildLogitTolerance);
   deploy::ModelDeploy again;
-  again.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, CacheIn(dir));
+  again.LoadModel(model_path, kInputShapes, CacheIn(dir));
   EXPECT_TRUE(again.LoadedFromCache());
 }
 
@@ -358,10 +382,10 @@ TEST(ModelDeployImpTensorRTTest, EngineCacheKeepsPrecisionsApartAndCanBeDisabled
   }
   const std::filesystem::path dir = TestCacheDir();
   deploy::ModelDeploy fp32_model;
-  fp32_model.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, CacheIn(dir));
+  fp32_model.LoadModel(model_path, kInputShapes, CacheIn(dir));
   const size_t before = EngineFileNames(dir).size();
   deploy::ModelDeploy fp16_model;
-  fp16_model.LoadModel(model_path, kInputShapes, deploy::Precision::kFP16, CacheIn(dir));
+  fp16_model.LoadModel(model_path, kInputShapes, Fp16In(dir));
   EXPECT_FALSE(fp16_model.LoadedFromCache());
   const std::vector<std::string> names = EngineFileNames(dir);
   ASSERT_EQ(names.size(), before + 1);
@@ -374,7 +398,7 @@ TEST(ModelDeployImpTensorRTTest, EngineCacheKeepsPrecisionsApartAndCanBeDisabled
   EXPECT_EQ(ImageInput(fp16_model).dtype, deploy::DType::kF32);
 
   deploy::ModelDeploy disabled;
-  disabled.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, {false, dir});
+  disabled.LoadModel(model_path, kInputShapes, DisabledIn(dir));
   EXPECT_FALSE(disabled.LoadedFromCache());
   EXPECT_EQ(EngineFileNames(dir).size(), names.size());
 }
@@ -386,7 +410,7 @@ TEST(ModelDeployImpTensorRTTest, EngineCacheFallsBackToTheUserCacheDirWhenTheMod
   }
   const std::filesystem::path dir = TestCacheDir();
   deploy::ModelDeploy warm;
-  warm.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, CacheIn(dir));
+  warm.LoadModel(model_path, kInputShapes, CacheIn(dir));
   const std::filesystem::path model_dir = dir / "models";
   std::filesystem::create_directories(model_dir);
   const std::filesystem::path copy = model_dir / "model.onnx";
@@ -402,6 +426,40 @@ TEST(ModelDeployImpTensorRTTest, EngineCacheFallsBackToTheUserCacheDirWhenTheMod
   EXPECT_EQ(EngineFileNames(dir).size(), before);
   ExpectValidPrediction(InferFloat(model, LoadImageBlob(model), ImageInput(model).shape),
                         "fallback");
+}
+
+TEST(ModelDeployImpTensorRTTest, BuilderOptimizationLevelGetsItsOwnCacheFile) {
+  const char* model_path = GetModelPath();
+  if (model_path == nullptr) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+  const std::filesystem::path dir = TestCacheDir();
+  const size_t before = EngineFileNames(dir).size();
+  deploy::EngineOptions options = CacheIn(dir);
+  options.builder_opt_level = 0;
+  deploy::ModelDeploy model;
+  model.LoadModel(model_path, kInputShapes, options);
+  EXPECT_FALSE(model.LoadedFromCache());
+  const std::vector<std::string> names = EngineFileNames(dir);
+  ASSERT_EQ(names.size(), before + 1);
+  size_t opt0_files = 0;
+  for (const std::string& name : names) {
+    opt0_files += name.find(".opt0.") != std::string::npos ? 1u : 0u;
+  }
+  EXPECT_EQ(opt0_files, 1u);
+  ExpectValidPrediction(InferFloat(model, LoadImageBlob(model), ImageInput(model).shape), "opt0");
+
+  deploy::ModelDeploy cached;
+  cached.LoadModel(model_path, kInputShapes, options);
+  EXPECT_TRUE(cached.LoadedFromCache());
+  deploy::ModelDeploy rejected;
+  const std::string message = CatchInvalidArgument([&] {
+    deploy::EngineOptions bad = CacheIn(dir);
+    bad.builder_opt_level = deploy::kMaxBuilderOptimizationLevel + 1;
+    rejected.LoadModel(model_path, kInputShapes, bad);
+  });
+  EXPECT_EQ(message, "ModelDeployImpTensorRT::LoadModel: unsupported builder optimization level 6");
+  EXPECT_EQ(EngineFileNames(dir).size(), names.size());
 }
 
 TEST(ModelDeployImpTensorRTTest, InferenceOnLoadGpuSucceeds) {
@@ -479,11 +537,15 @@ TEST(ModelDeployImpTensorRTTest, LoadModelRejectsUnsupportedPrecisionEvenWhenLoa
     GTEST_SKIP() << kSkipMessage;
   }
   deploy::ModelDeploy model;
-  EXPECT_THROW((void)model.LoadModel(model_path, kInputShapes, static_cast<deploy::Precision>(3)),
-               std::invalid_argument);
+  EXPECT_THROW(
+      (void)model.LoadModel(model_path, kInputShapes,
+                            deploy::EngineOptions{static_cast<deploy::Precision>(3), 3, {}}),
+      std::invalid_argument);
   ASSERT_NO_THROW(model.LoadModel(model_path, kInputShapes));
-  EXPECT_THROW((void)model.LoadModel(model_path, kInputShapes, static_cast<deploy::Precision>(-1)),
-               std::invalid_argument);
+  EXPECT_THROW(
+      (void)model.LoadModel(model_path, kInputShapes,
+                            deploy::EngineOptions{static_cast<deploy::Precision>(-1), 3, {}}),
+      std::invalid_argument);
 }
 
 TEST(ModelDeployImpTensorRTTest, LoadModelFp16KeepsFloatIoAndStaysCloseToFp32) {
@@ -494,7 +556,8 @@ TEST(ModelDeployImpTensorRTTest, LoadModelFp16KeepsFloatIoAndStaysCloseToFp32) {
   deploy::ModelDeploy fp32_model;
   fp32_model.LoadModel(model_path, kInputShapes);
   deploy::ModelDeploy fp16_model;
-  fp16_model.LoadModel(model_path, kInputShapes, deploy::Precision::kFP16);
+  fp16_model.LoadModel(model_path, kInputShapes,
+                       deploy::EngineOptions{deploy::Precision::kFP16, 3, {}});
   for (const deploy::ModelDeploy* model : {&fp32_model, &fp16_model}) {
     EXPECT_EQ(model->InputInfos().front().dtype, deploy::DType::kF32);
     EXPECT_EQ(model->OutputInfos().front().dtype, deploy::DType::kF32);

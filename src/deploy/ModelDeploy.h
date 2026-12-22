@@ -29,6 +29,15 @@ struct EngineCacheOptions {
   std::filesystem::path dir;
 };
 
+inline constexpr int kMinBuilderOptimizationLevel = 0;
+inline constexpr int kMaxBuilderOptimizationLevel = 5;
+
+struct EngineOptions {
+  Precision precision = Precision::kFP32;
+  int builder_opt_level = 3;
+  EngineCacheOptions engine_cache;
+};
+
 class ModelDeployImpBase;
 
 class ModelDeploy {
@@ -43,8 +52,7 @@ class ModelDeploy {
 
   void LoadModel(const std::string& model_path,
                  const std::vector<std::vector<int64_t>>& input_shapes = {},
-                 Precision precision = Precision::kFP32,
-                 const EngineCacheOptions& engine_cache = {});
+                 const EngineOptions& options = {});
   std::vector<TensorInfo> InputInfos() const;
   std::vector<TensorInfo> OutputInfos() const;
   bool LoadedFromCache() const;

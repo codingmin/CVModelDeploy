@@ -54,13 +54,18 @@ YoloV8::YoloV8(const std::string& model_path, YoloV8Config config) : m_config(st
   if (m_config.max_det < 1) {
     throw std::invalid_argument("YoloV8: max_det must be at least 1");
   }
-  if (m_config.precision != Precision::kFP32 && m_config.precision != Precision::kFP16) {
+  if (m_config.engine.precision != Precision::kFP32 &&
+      m_config.engine.precision != Precision::kFP16) {
     throw std::invalid_argument("YoloV8: unsupported precision");
+  }
+  if (m_config.engine.builder_opt_level < kMinBuilderOptimizationLevel ||
+      m_config.engine.builder_opt_level > kMaxBuilderOptimizationLevel) {
+    throw std::invalid_argument("YoloV8: builder_opt_level must be between 0 and 5");
   }
   ValidateSaveDir(m_config.save_dir);
   ValidateSaveDir(m_config.save_txt_dir, "save_txt_dir");
   m_model.LoadModel(model_path, {{1, kChannelNum, m_config.img_size, m_config.img_size}},
-                    m_config.precision, m_config.engine_cache);
+                    m_config.engine);
   const TensorInfo input = RequireImageInput(m_model);
   const std::vector<TensorInfo> output_infos = m_model.OutputInfos();
   const std::vector<int64_t>& shape = output_infos.front().shape;

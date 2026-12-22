@@ -16,8 +16,8 @@ ModelDeploy::~ModelDeploy() = default;
 
 void ModelDeploy::LoadModel(const std::string& model_path,
                             const std::vector<std::vector<int64_t>>& input_shapes,
-                            Precision precision, const EngineCacheOptions& engine_cache) {
-  m_impl->LoadModel(model_path, input_shapes, precision, engine_cache);
+                            const EngineOptions& options) {
+  m_impl->LoadModel(model_path, input_shapes, options);
 }
 
 std::vector<TensorInfo> ModelDeploy::InputInfos() const {

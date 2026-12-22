@@ -70,7 +70,7 @@ std::shared_ptr<deploy::YoloV8> GetOrLoadYoloV8Fp16() {
       return std::shared_ptr<deploy::YoloV8>{};
     }
     deploy::YoloV8Config config;
-    config.precision = deploy::Precision::kFP16;
+    config.engine.precision = deploy::Precision::kFP16;
     return std::make_shared<deploy::YoloV8>(GetYoloModelPath(), config);
   }();
   return model;
@@ -131,9 +131,10 @@ TEST(YoloV8Test, ConfigAndStructsHaveExpectedDefaults) {
   EXPECT_FLOAT_EQ(config.conf, deploy::YoloV8::kDefaultConf);
   EXPECT_FLOAT_EQ(config.iou, deploy::YoloV8::kDefaultIou);
   EXPECT_EQ(config.max_det, deploy::YoloV8::kDefaultMaxDet);
-  EXPECT_EQ(config.precision, deploy::Precision::kFP32);
-  EXPECT_TRUE(config.engine_cache.enabled);
-  EXPECT_TRUE(config.engine_cache.dir.empty());
+  EXPECT_EQ(config.engine.precision, deploy::Precision::kFP32);
+  EXPECT_EQ(config.engine.builder_opt_level, 3);
+  EXPECT_TRUE(config.engine.engine_cache.enabled);
+  EXPECT_TRUE(config.engine.engine_cache.dir.empty());
   EXPECT_TRUE(config.save_dir.empty());
   EXPECT_TRUE(config.save_txt_dir.empty());
 
@@ -199,7 +200,12 @@ TEST(YoloV8Test, ConstructorRejectsInvalidConfigValues) {
   }
   for (int bad_precision : {-1, 2, 99}) {
     deploy::YoloV8Config config;
-    config.precision = static_cast<deploy::Precision>(bad_precision);
+    config.engine.precision = static_cast<deploy::Precision>(bad_precision);
+    EXPECT_THROW((deploy::YoloV8("unused.onnx", config)), std::invalid_argument);
+  }
+  for (int bad_level : {-1, 6, 100}) {
+    deploy::YoloV8Config config;
+    config.engine.builder_opt_level = bad_level;
     EXPECT_THROW((deploy::YoloV8("unused.onnx", config)), std::invalid_argument);
   }
 }

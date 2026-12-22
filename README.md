@@ -60,18 +60,18 @@ CVModelDeploy/
 │   │   ├── IModel.cpp             # FrameBase / ResultBase / IModel 三个析构函数的定义 (vtable 和 RTTI 留在库里)
 │   │   ├── ModelHelper.h          # 库内部函数声明: RequireImageInput / RequireClassOutputShape / RequireDetectionOutputShape / InferFloat / InferFloatSpan / ToCvMatBgr / ValidateSaveDir / SaveAnnotated / SaveText (不对外)
 │   │   ├── ModelHelper.cpp        # 输入输出形状校验、一次前向 (InferFloat: MakeTensorView -> Inference -> FromTensor<float> 拷出结果; InferFloatSpan: MakeTensorView -> InferViews, 返回指向模型 pinned 输出的 span, 下一次推理前有效)、ImageView 转 BGR Mat (零拷贝/深拷贝、RGB2BGR、padded step)、存图 (默认 .jpg、不覆盖已有文件)、存标签文本 (<stem>.txt、不覆盖已有文件)
-│   │   ├── ResNet50.h             # ResNet50Config / ResNet50Frame / ResNet50Result / ResNet50 类声明
+│   │   ├── ResNet50.h             # ResNet50Config (img_size / engine / save_dir) / ResNet50Frame / ResNet50Result / ResNet50 类声明
 │   │   ├── ResNet50.cpp           # ResNet50: 构造时校验参数并加载模型, 输出必须是 [1, 1000]; PrepareFrame = ImageView 转 BGR + ImagePreprocess 预处理, RunFrame = 推理 -> 取最大分量 -> 类名
-│   │   ├── YoloV8.h               # YoloV8Config (img_size / conf / iou / max_det / precision / engine_cache / save_dir / save_txt_dir) / YoloV8Frame / YoloV8Result / YoloV8 类声明
-│   │   └── YoloV8.cpp             # YoloV8: 构造时校验参数并加载模型 (precision / engine_cache 透传给 ModelDeploy::LoadModel), 输出必须是 [1, 4 + 类别数, anchor 数]; PrepareFrame = ImageView 转 BGR + Letterbox 预处理, RunFrame = 推理 (InferFloatSpan 零拷贝读 pinned 输出) -> YoloDetect::Decode -> 按 save_dir / save_txt_dir 存图 / 存标签
+│   │   ├── YoloV8.h               # YoloV8Config (img_size / conf / iou / max_det / engine / save_dir / save_txt_dir; engine 是 EngineOptions: precision / builder_opt_level / engine_cache) / YoloV8Frame / YoloV8Result / YoloV8 类声明
+│   │   └── YoloV8.cpp             # YoloV8: 构造时校验参数并加载模型 (engine 透传给 ModelDeploy::LoadModel, 并校验 precision 和 builder_opt_level 范围), 输出必须是 [1, 4 + 类别数, anchor 数]; PrepareFrame = ImageView 转 BGR + Letterbox 预处理, RunFrame = 推理 (InferFloatSpan 零拷贝读 pinned 输出) -> YoloDetect::Decode -> 按 save_dir / save_txt_dir 存图 / 存标签
 │   └── deploy/                    # 模型部署 -> libcvmodeldeploy_deploy.so (不依赖 OpenCV; 包含 core 和 Tensor 的头文件)
 │       ├── CMakeLists.txt         # 共享库 cvmodeldeploy_deploy: 头文件路径 src 和 Threads 由这里传给单测和应用层
 │       ├── Tensor.h               # Tensor 接口 (只有头文件): DType、TensorInfo、TensorView、Tensor、MakeTensorView、FromTensor
-│       ├── ModelDeploy.h          # 对外唯一入口 (PIMPL): Precision (kFP32 / kFP16)、EngineCacheOptions (enabled / dir) 与 ModelDeploy 类, 不包含 OpenCV / TensorRT / CUDA 头; LoadedFromCache 报告本次 engine 是读的缓存还是新构建的; Inference 返回持有数据的 Tensor, InferViews 返回指向 pinned 输出缓冲的 TensorView (下一次 Inference / InferViews 前有效, 省掉输出拷贝)
+│       ├── ModelDeploy.h          # 对外唯一入口 (PIMPL): Precision (kFP32 / kFP16)、EngineCacheOptions (enabled / dir)、EngineOptions (precision / builder_opt_level 0-5, 默认 3 / engine_cache) 与 ModelDeploy 类, 不包含 OpenCV / TensorRT / CUDA 头; LoadedFromCache 报告本次 engine 是读的缓存还是新构建的; Inference 返回持有数据的 Tensor, InferViews 返回指向 pinned 输出缓冲的 TensorView (下一次 Inference / InferViews 前有效, 省掉输出拷贝)
 │       ├── ModelDeploy.cpp        # ModelDeploy 实现: 构造时创建 TensorRT 后端, 6 个方法原样转发
 │       ├── EngineCache.h        # engine 缓存: EngineCacheKey (模型名 / onnx sha256 / 精度 / shape / GPU / TRT 版本 / builder 优化等级)、EngineCacheFileName、EngineCache (候选路径 / Load / Store)
 │       ├── EngineCache.cpp      # 文件名拼接与清洗、候选目录 (指定目录; 或 <onnx 目录>/.cvmodeldeploy 再回退 ~/.cache/cvmodeldeploy, 可用 CVMODELDEPLOY_CACHE_DIR 覆盖)、原子写入 (tmp + rename, 多进程同时构建也只留完整文件)
-│       ├── ModelDeployImpBase.h   # 后端纯接口: LoadModel (model_path / input_shapes / precision / engine_cache) / InputInfos / OutputInfos / Inference / InferViews / LoadedFromCache
+│       ├── ModelDeployImpBase.h   # 后端纯接口: LoadModel (model_path / input_shapes / EngineOptions) / InputInfos / OutputInfos / Inference / InferViews / LoadedFromCache
 │       ├── ModelDeployImpTensorRT.h
 │       └── ModelDeployImpTensorRT.cpp  # TensorRT 后端: LoadModel 先按缓存键 (onnx sha256 / 精度 / shape / GPU / TRT 版本 / 优化等级) 找 engine 文件, 找到且能反序列化就直接用, 失败则重新构建并覆盖; onnx 解析与构建 (FP32 用 kSTRONGLY_TYPED 建网, 精度严格等于 onnx; FP16 用弱类型建网 + kFP16 builder flag, I/O 张量保持 F32, 内部层由 builder 选 FP16 / FP32 tactic), 构建成功后原子写入缓存 (写失败只打印不报错)、按 I/O 张量枚举并分配缓冲、推理 (加载时记住当前 GPU, 推理前校验当前 GPU 与加载时的一致; Enqueue 共用校验 / H2D / enqueueV3 / D2H, Inference 把 pinned 输出拷进 Tensor, InferViews 直接返回 pinned 输出的视图)
 ├── test/                          # gtest 单元测试, 全部用例编进一个可执行文件 CVModelDeployTests; 子目录与 src/ 一一对应, 文件名 = test_ + 被测文件名 (标签表用表名)
@@ -92,13 +92,13 @@ CVModelDeploy/
 │   │   └── test_ThreadPool.cpp    # ThreadPool: WaitStop 跑完已排队任务、重抛最早提交的任务异常且只抛一次、之后 Submit 抛异常、并发 Submit 压力、析构
 │   ├── deploy/
 │   │   ├── test_EngineCache.cpp   # EngineCache (不需要 GPU): 文件名编码缓存键的每一部分并清洗非法字符 (空 shape 记为 static)、指定目录只有一个候选 / 默认先 onnx 目录再用户缓存目录 (CVMODELDEPLOY_CACHE_DIR、空值、HOME 未设置)、Store 后 Load 原样读回且不留临时文件、onnx 目录不可写时回退到用户缓存目录 / 指定目录不可写时放弃
-│   │   ├── test_ModelDeploy.cpp   # ModelDeploy 门面 (真实后端, 加载之前的调用, 不需要 GPU): 各方法 (含 InferViews) 抛异常、非法 precision 在加载前被拒绝、Precision 文本
-│   │   ├── test_ModelDeployImpTensorRT.cpp # TensorRT 后端真机端到端: 单张/串行/流水线批量、LoadModel 与 input_shapes 校验、非法 precision、FP16 加载 (I/O 仍为 F32, 与 FP32 结果 top-1 一致且逐项误差在上限内)、InputInfos/OutputInfos、Inference 返回的 Tensor 结构、InferViews 与 Inference 结果一致 / 视图复用同一块 pinned 缓冲 (下一次调用后内容被覆盖) / 错误输入、engine 缓存 (首次构建落盘 / 再次加载命中且结果一致 / 损坏的缓存文件被重新构建覆盖 / FP32 与 FP16 各一个文件 / 关闭缓存不写文件 / onnx 目录只读时回退到 CVMODELDEPLOY_CACHE_DIR)、错误输入 (需 GPU; 模型路径经 CVMODELDEPLOY_ONNX_MODEL 传入, 未设置自动跳过; 默认缓存落在 build/.cvmodeldeploy/, 首次运行构建 ResNet50 FP32 / FP16 各一次, 之后直接读缓存; engine 缓存用例在 /tmp 的临时目录里每次重新构建 4 次 engine (含 1 次 FP16); 多卡用例单卡机器自动跳过)
+│   │   ├── test_ModelDeploy.cpp   # ModelDeploy 门面 (真实后端, 加载之前的调用, 不需要 GPU): 各方法 (含 InferViews) 抛异常、非法 precision / builder_opt_level 在加载前被拒绝、Precision 文本
+│   │   ├── test_ModelDeployImpTensorRT.cpp # TensorRT 后端真机端到端: 单张/串行/流水线批量、LoadModel 与 input_shapes 校验、非法 precision / builder_opt_level、FP16 加载 (I/O 仍为 F32, 与 FP32 结果 top-1 一致且逐项误差在上限内)、InputInfos/OutputInfos、Inference 返回的 Tensor 结构、InferViews 与 Inference 结果一致 / 视图复用同一块 pinned 缓冲 (下一次调用后内容被覆盖) / 错误输入、engine 缓存 (首次构建落盘 / 再次加载命中且结果一致 / 损坏的缓存文件被重新构建覆盖 / FP32 与 FP16 各一个文件 / 优化等级 0 单独一个文件且越界值被拒绝 / 关闭缓存不写文件 / onnx 目录只读时回退到 CVMODELDEPLOY_CACHE_DIR)、错误输入 (需 GPU; 模型路径经 CVMODELDEPLOY_ONNX_MODEL 传入, 未设置自动跳过; 默认缓存落在 build/.cvmodeldeploy/, 首次运行构建 ResNet50 FP32 / FP16 各一次, 之后直接读缓存; engine 缓存用例在 /tmp 的临时目录里每次重新构建 5 次 engine (含 1 次 FP16、1 次优化等级 0); 多卡用例单卡机器自动跳过)
 │   │   └── test_Tensor.cpp        # Tensor: 各 dtype 的字节宽度、shape 描述与元素个数、MakeTensorView 借用调用方缓冲、FromTensor 往返与 dtype 不匹配
 │   ├── model/
 │   │   ├── test_ModelHelper.cpp   # ModelHelper: ImageView/ImageInput 默认值、ToCvMatBgr (kBGR8 零拷贝与深拷贝、kRGB8 转 BGR、padded step、非法视图校验)、save_dir 校验、存图默认补 .jpg / 不覆盖已有文件 / 拒绝非法 source_id、存标签文本 (命名 / 不覆盖 / 非法 source_id / 不可写目录)、加载前 RequireImageInput 抛异常、分类/检测输出形状校验 RequireClassOutputShape / RequireDetectionOutputShape (不需要 GPU)
 │   │   ├── test_ResNet50.cpp      # ResNet50: 配置默认值、结果文本 (含/不含 source_id、含 note)、构造参数校验、save_dir 指向文件、模型文件不存在 (不需要 GPU); 真机端到端 PrepareFrame / RunFrame (kBGR8 / kRGB8 / padded step / 空 source_id / 非法输入)、错误的帧类型、批量 (需 GPU, 模型路径经 CVMODELDEPLOY_ONNX_MODEL 传入, 未设置自动跳过)
-│   │   └── test_YoloV8.cpp        # YoloV8: 配置默认值、结果文本 (0 / 1 / 多个目标、含/不含 source_id、含 note、坐标取整)、构造参数校验 (img_size / conf / iou / max_det 的临界值和 NaN、非法 precision)、save_dir / save_txt_dir 指向文件、模型文件不存在 (不需要 GPU); 真机端到端 PrepareFrame / RunFrame (kBGR8 / kRGB8 / padded step / 空 source_id / 非法输入)、错误的帧类型、批量、--save-txt 端到端、FP16 与 FP32 的检测框逐项对照 (坐标 3 px / 分数 0.03 以内) (需 GPU, 模型路径经 CVMODELDEPLOY_YOLO_ONNX 传入, 未设置自动跳过, engine 缓存在 build/.cvmodeldeploy/)
+│   │   └── test_YoloV8.cpp        # YoloV8: 配置默认值、结果文本 (0 / 1 / 多个目标、含/不含 source_id、含 note、坐标取整)、构造参数校验 (img_size / conf / iou / max_det 的临界值和 NaN、非法 precision / builder_opt_level)、save_dir / save_txt_dir 指向文件、模型文件不存在 (不需要 GPU); 真机端到端 PrepareFrame / RunFrame (kBGR8 / kRGB8 / padded step / 空 source_id / 非法输入)、错误的帧类型、批量、--save-txt 端到端、FP16 与 FP32 的检测框逐项对照 (坐标 3 px / 分数 0.03 以内) (需 GPU, 模型路径经 CVMODELDEPLOY_YOLO_ONNX 传入, 未设置自动跳过, engine 缓存在 build/.cvmodeldeploy/)
 │   ├── postprocess/
 │   │   ├── test_Visualize.cpp     # Visualize: 配色循环、标签文本、标签不出图、超宽文本缩小、白色文字、小数坐标取整、越界框裁剪、空图异常 (不需要 GPU)
 │   │   └── test_YoloDetect.cpp    # YoloDetect: 取最大类别 (最高分在任意一行、多类并列取最小下标、单类别输出)、span 输入 (大缓冲中的子区间、长度不符)、置信度和 IoU 的边界、同类/跨类抑制、排序、max_det、max_nms 上限、letterbox 还原与裁剪、参数校验、ToLabelFile 文本格式 (不需要 GPU); 真机端到端用例对照 Ultralytics 的参考框 (需 GPU, 模型路径经 CVMODELDEPLOY_YOLO_ONNX 传入, 未设置自动跳过)
@@ -164,6 +164,7 @@ make -j8
 ./YoloV8Detect /path/to/yolov8n.onnx                                          # 不给图片, 默认当前目录的 bus.jpg
 ./YoloV8Detect /path/to/yolov8n.onnx images/ --save-txt runs/cpp              # 目录展开为其中的图片, 每张图一个 YOLO 标签文件存到 runs/cpp
 ./YoloV8Detect /path/to/yolov8n.onnx bus.jpg --fp16                            # FP16 engine (I/O 仍为 FP32), 默认 FP32
+./YoloV8Detect /path/to/yolov8n.onnx bus.jpg --fp16 --opt-level 5              # builder 优化等级 5 (更多 tactic, 构建慢几倍, 本机 FP16 推理再快约 6%); 默认 3
 ./YoloV8Detect /path/to/yolov8n.onnx bus.jpg --no-engine-cache               # 每次都从 onnx 重新构建; 默认构建一次后缓存在 <onnx 目录>/.cvmodeldeploy
 ```
 
@@ -174,6 +175,7 @@ TensorRT 从 onnx 构建 engine 很慢 (本机 ResNet50 FP32 约 15 s, yolov8n F
 - 文件名编码了全部构建输入: `<模型名>.<fp32|fp16>.<shape, 多输入用 - 连接>.<sm版本_GPU名>.trt<版本>.opt<builder 优化等级>.<onnx sha256 前 16 位>.engine`, 例如 `yolov8n.fp16.1x3x640x640.sm89_NVIDIA_GeForce_RTX_4060.trt10_16_1.opt3.a1b2c3d4e5f60718.engine`。换了 onnx 内容、精度、输入尺寸、GPU、TensorRT 版本都会自动重新构建, 不会误用旧文件。
 - 位置: 默认 `<onnx 所在目录>/.cvmodeldeploy/`, 该目录不可写时回退到 `~/.cache/cvmodeldeploy/` (可用环境变量 `CVMODELDEPLOY_CACHE_DIR` 指定); 代码里 `EngineCacheOptions::dir` 指定目录时只用该目录, 不可写就放弃缓存 (只打印一行提示, 不影响推理)。`YoloV8Detect --engine-cache-dir DIR` 对应这个字段。
 - 关闭: `EngineCacheOptions::enabled = false` 或 `YoloV8Detect --no-engine-cache`, 每次都从 onnx 构建, 不读写任何文件。
+- builder 优化等级: `EngineOptions::builder_opt_level` (0-5, 默认 3, TensorRT 的默认值) / `YoloV8Detect --opt-level N`, 不同等级是不同的 engine, 缓存文件名里 `opt<N>` 区分。5 让 builder 穷举 tactic, 构建时间明显变长 (yolov8n FP32 40 s -> 198 s, FP16 154 s -> 515 s), 效果见 PERFORMANCE_HISTORY 优化 8: FP16 推理 -0.18 ms, FP32 没有收益, 所以默认仍是 3, 只在 FP16 且目标机器上实测有收益时打开。
 - 读到的文件反序列化失败 (文件损坏、TensorRT 版本不符) 会重新构建并覆盖它; 写入先写 `.tmp.<pid>` 再 rename, 多个进程同时构建同一模型也只会留下完整的文件。
 - `ModelDeploy::LoadedFromCache()` 返回本次 engine 是读的缓存 (true) 还是新构建的 (false); 日志里 `LoadModel: engine cache <路径>` / `engine cached: <路径>` 也能看出。
 - 同一份 engine 的输出是逐位可复现的, 不同次构建的 engine 输出在 1e-4 量级上有抖动 (见 PERFORMANCE_HISTORY 优化 5), 要对比精度先让两边用同一个缓存文件。

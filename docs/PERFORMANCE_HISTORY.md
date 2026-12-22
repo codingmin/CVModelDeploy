@@ -1,5 +1,5 @@
 
-整个推理过程做过七个优化，按时间顺序是：固定输入shape、warmup、多线程读取解码、FP16 推理、Decode argmax 改 class-major、输出零拷贝、engine 缓存。
+整个推理过程做过八个优化，按时间顺序是：固定输入shape、warmup、多线程读取解码、FP16 推理、Decode argmax 改 class-major、输出零拷贝、engine 缓存、builder 优化等级可配。
 
 | 优化 | 提交 | 解决的问题 | 效果 |
 |---|---|---|---|
@@ -10,6 +10,7 @@
 | 5、Decode argmax 改 class-major | perf-yolov8 分支，2026-12-22 | 每个 anchor 跨 80 行取最大分数，相邻读取相隔 33.6 KB，672k 次访问几乎全部缓存未命中 | decode 阶段 1.65 ms -> 0.25 ms（min，-85%），FP16 整帧 4.17 ms -> 2.95 ms（-29%）；对同一输出张量检测结果逐位相同 |
 | 6、输出零拷贝（InferViews） | perf-yolov8 分支，2026-12-22 | 输出在 CPU 侧拷 2 次、每次迭代新分配 2 块 2.8 MB 缓冲 | inference 阶段 -0.23 ms（同一时间窗 A/B），FP16 整帧 2.84 ms -> 2.53 ms（-11%）；结果不变 |
 | 7、engine 缓存 | perf-yolov8 分支，2026-12-22 | 每次启动都从 onnx 构建 engine：yolov8n FP32 40 s、FP16 154 s | `YoloV8Detect` 启动 40.2 s -> 0.45 s（FP32）、154.1 s -> 0.34 s（FP16）；每帧耗时不变 |
+| 8、builder 优化等级可配 | perf-yolov8 分支，2026-12-22 | builder 默认等级 3 按 启发式 选 tactic，不一定是更快的 kernel（trtexec 实测 opt5 GPU 时间 -7%） | FP16 inference 阶段 1.78 -> 1.60 ms（min，-10%），整帧 2.82 -> 2.65 ms（median，-6%）；FP32 没有收益；默认仍为 3，`--opt-level 5` 按需打开 |
 
 前三个优化有先后依赖：先让GPU算得快（优化1），再处理第一次推理慢（优化2）；GPU侧快了约50倍之后，CPU侧读图解码才暴露成新的瓶颈（优化3）。优化4起是 YOLOv8 在 Nsight 分析（[分析文档](/home/dai/Desktop/dai/docs/AI/CVModelDeploy-YOLOv8-Nsight瓶颈分析与优化方案-2026-12-21.md)）基础上按瓶颈逐项做的，下面逐项记录原理和实测。
 
@@ -142,3 +143,30 @@ decode 在 pinned 内存上直接读（0.29）和读 `vector`（0.26）差 0.03 
 每帧耗时不变：driver FP16 档 stage 2.62 ms/iter、model 2.66，与优化 6 之后一致。这一项只影响启动时间。
 
 代价：磁盘占用（yolov8n FP32 18 MB / FP16 8 MB，ResNet50 FP32 108 MB / FP16 49 MB），`.cvmodeldeploy/` 已加进 `.gitignore`；读到的缓存反序列化后第一次 enqueue 还要加载 kernel，这是 0.3~0.4 s 里的一部分。
+
+### 8、builder 优化等级可配（`--opt-level`）
+
+问题：`IBuilderConfig::setBuilderOptimizationLevel` 一直用默认的 3，builder 按启发式选 tactic；分析文档 5.1 节 trtexec 实测 FP16 下等级 5 的 GPU 时间再少 6~7%，但构建时间明显变长，要等优化 7 的缓存落地才有实用价值。
+
+原理：等级越高 builder 多做几件事：更多融合 / 消去 reformat 的优化 pass，更广的 tactic 搜索范围，等级 5 还会按实测耗时穷举。对 yolov8n 这种 177 个 kernel、三分之一是胶水 kernel 的网络，机会在于融合掉一部分逐元素 kernel 和 reformat。
+
+改动：`EngineOptions::builder_opt_level`（0~5，默认 3），`LoadModel(path, shapes, EngineOptions)` 把精度、优化等级、缓存选项收进一个结构体，`YoloV8Config::engine` / `ResNet50Config::engine` 透传；`YoloV8Detect --opt-level N`。越界值在构建前抛 `invalid_argument`。缓存键里本来就有 `opt<N>`，不同等级各一个文件。
+
+验证：门面 `LoadModelRejectsUnsupportedOptimizationLevelBeforeLoading`（-1 / 6 被拒绝、不碰文件）、`YoloV8Test.ConstructorRejectsInvalidConfigValues` 加了 builder_opt_level 的 -1 / 6 / 100、真机 `BuilderOptimizationLevelGetsItsOwnCacheFile`（等级 0 的 engine 单独一个 `.opt0.` 文件，第二次从缓存读，结果仍是正确的 top-1，越界值不写文件）。
+
+构建时间（yolov8n，本机）：FP32 等级 3 约 40 s -> 等级 5 约 198 s；FP16 154 s -> 515 s。只构建一次，之后走缓存。
+
+精度（coco128 对 Ultralytics onnx 参考，128 张）：FP16 等级 3 匹配 642 / 漏 7 / 多 2，分数漂移最大 0.024，mAP50 0.483；FP16 等级 5 匹配 644 / 漏 5 / 多 2，分数漂移最大 0.025，mAP50 0.484；FP32 0.480。等级 5 与等级 3 的 FP16 直接对比：641 框匹配，分数漂移最大 0.012，差异都在置信度 0.25~0.37 的边界框上，属于换 tactic 后的正常抖动。
+
+实测（ms/iter，min / median，每档 3 轮，同一时间窗内 3 / 5 交替）：
+
+| 档 | 等级 3 | 等级 5 | 变化 |
+|---|---|---|---|
+| FP16 stage：inference | 1.78 / 1.80 | 1.60 / 1.61 | -0.19，-10% |
+| FP16 stage：整帧 | 2.78 / 2.79 | 2.61 / 2.67 | -0.17，-6% |
+| FP16 model：RunFrame | 2.05 / 2.09 | 1.86 / 1.91 | -0.19，-9% |
+| FP16 model：整帧（6 轮） | 2.79 / 2.82 | 2.63 / 2.65 | -0.17，-6% |
+| FP32 stage：inference | 2.66 / 2.77 | 2.79 / 2.85 | +0.13，+3% |
+| FP32 model：整帧（7 轮） | 3.69 / 3.83 | 3.93 / 3.95 | +0.24，+6% |
+
+FP16 下收益与 trtexec 的数字一致；FP32（TF32 强类型建网）没有收益，交替测量里等级 5 稳定慢 3~6%。builder 是按构建时的实测耗时选 tactic 的，搜索范围大不等于选得更好，GPU 被桌面占用时构建期的计时噪声很大。所以默认等级保持 3，只在 FP16 且目标机器上实测有收益时打开 `--fp16 --opt-level 5`；换机器后缓存键不同，会重新构建一次，收益要在那台机器上重新测。
