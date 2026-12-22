@@ -20,9 +20,11 @@ void RequireDetectionOutputShape(const std::vector<int64_t>& shape);
 std::vector<float> InferFloat(ModelDeploy& model, const std::vector<float>& blob,
                               const std::vector<int64_t>& shape);
 cv::Mat ToCvMatBgr(const ImageView& view, bool own_copy = false);
-void ValidateSaveDir(const std::filesystem::path& dir);
+void ValidateSaveDir(const std::filesystem::path& dir, const std::string& name = "save_dir");
 std::string SaveAnnotated(const std::filesystem::path& dir, const std::string& source_id,
                           const std::function<cv::Mat()>& annotate);
+std::string SaveText(const std::filesystem::path& dir, const std::string& source_id,
+                     const std::string& text);
 
 }
 

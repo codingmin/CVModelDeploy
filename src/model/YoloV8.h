@@ -23,6 +23,7 @@ struct YoloV8Config {
   float iou = 0.7f;
   int max_det = 300;
   std::filesystem::path save_dir;
+  std::filesystem::path save_txt_dir;
 };
 
 struct YoloV8Frame : FrameBase {

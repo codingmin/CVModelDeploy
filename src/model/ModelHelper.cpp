@@ -1,5 +1,6 @@
 #include "model/ModelHelper.h"
 
+#include <fstream>
 #include <stdexcept>
 
 #include <opencv2/imgcodecs.hpp>
@@ -82,19 +83,28 @@ cv::Mat ToCvMatBgr(const ImageView& view, bool own_copy) {
   }
 }
 
-void ValidateSaveDir(const std::filesystem::path& dir) {
+namespace {
+
+std::filesystem::path SourceFileName(const std::string& source_id, const char* context) {
+  const std::filesystem::path name = std::filesystem::path(source_id).filename();
+  if (name.empty() || name == "." || name == "..") {
+    throw std::invalid_argument(std::string(context) +
+                                ": source_id cannot produce a valid filename: " + source_id);
+  }
+  return name;
+}
+
+}
+
+void ValidateSaveDir(const std::filesystem::path& dir, const std::string& name) {
   if (!dir.empty() && std::filesystem::exists(dir) && !std::filesystem::is_directory(dir)) {
-    throw std::runtime_error("save_dir is not a directory: " + dir.string());
+    throw std::runtime_error(name + " is not a directory: " + dir.string());
   }
 }
 
 std::string SaveAnnotated(const std::filesystem::path& dir, const std::string& source_id,
                           const std::function<cv::Mat()>& annotate) {
-  std::filesystem::path name = std::filesystem::path(source_id).filename();
-  if (name.empty() || name == "." || name == "..") {
-    throw std::invalid_argument("SaveAnnotated: source_id cannot produce a valid filename: " +
-                                source_id);
-  }
+  std::filesystem::path name = SourceFileName(source_id, "SaveAnnotated");
   if (name.extension().empty()) {
     name += ".jpg";
   }
@@ -104,6 +114,22 @@ std::string SaveAnnotated(const std::filesystem::path& dir, const std::string& s
   }
   if (!cv::imwrite(target.string(), annotate())) {
     throw std::runtime_error("Failed to write image: " + target.string());
+  }
+  return "saved: " + target.string();
+}
+
+std::string SaveText(const std::filesystem::path& dir, const std::string& source_id,
+                     const std::string& text) {
+  const std::filesystem::path name = SourceFileName(source_id, "SaveText");
+  const std::filesystem::path target = dir / (name.stem().string() + ".txt");
+  if (std::filesystem::exists(target)) {
+    return "warn: already exists, not overwritten: " + target.string();
+  }
+  std::ofstream out(target, std::ios::binary | std::ios::trunc);
+  out << text;
+  out.flush();
+  if (!out) {
+    throw std::runtime_error("Failed to write text: " + target.string());
   }
   return "saved: " + target.string();
 }

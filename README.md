@@ -18,14 +18,15 @@ CVModelDeploy/
 │   ├── CPP_STYLE_GUIDE.md         # C++ 编码规范
 │   └── PERFORMANCE_HISTORY.md     # 性能优化过程记录
 ├── scripts/
-│   └── run_all.sh                 # 一键构建 + 运行: ctest 全部单测 + ResNet50Classify / YoloV8Detect 推理 (模型路径可选参数, 默认 build/model.onnx 与 build/yolov8n.onnx)
+│   ├── run_all.sh                 # 一键构建 + 运行: ctest 全部单测 + ResNet50Classify / YoloV8Detect 推理 (模型路径可选参数, 默认 build/model.onnx 与 build/yolov8n.onnx)
+│   └── compare_yolo.py            # 效果验证 (纯 Python 无依赖): 逐图逐框对比两个 YOLO 标签目录 (Ultralytics save_txt 参考 vs YoloV8Detect --save-txt), 给出漏框 / 多框 / 坐标和分数漂移; --labels 时按 Ultralytics 8.4 的定义算 mAP, 与 yolo val 可直接对比
 ├── src/                           # 代码零注释, 组件说明见本树与 docs/
 │   ├── app/                       # 应用层 (示例程序): 两个可执行目标 ResNet50Classify / YoloV8Detect + 内部静态库 app_common
 │   │   ├── CMakeLists.txt         # app_common (STATIC) + ResNet50Classify + YoloV8Detect; 可执行文件输出到 build 根目录
 │   │   ├── AppCommon.h            # 两个程序共用的应用层接口: CommandLine / ParseArguments / RunSingle / RunBatch / Report / PrintBatch / RunModel; 不含 OpenCV
-│   │   ├── AppCommon.cpp          # AppCommon 实现: 命令行解析与数值校验、读图组装 ImageInput、RunSingle / RunBatch (用 InferPipeline 装配 IModel 的 PrepareFrame / RunFrame)、结果行与批量统计打印
+│   │   ├── AppCommon.cpp          # AppCommon 实现: 命令行解析与数值校验、目录参数展开为其中的图片文件 (不递归, 按名排序)、读图组装 ImageInput、RunSingle / RunBatch (用 InferPipeline 装配 IModel 的 PrepareFrame / RunFrame)、结果行与批量统计打印
 │   │   ├── ClassifyMain.cpp       # 分类程序入口 (ResNet50 / ImageNet): 解析命令行 -> 构造 deploy::ResNet50 (构造时从 onnx 构建 engine) -> app::RunModel (单张直接推理, 多张批量)
-│   │   └── DetectMain.cpp         # 检测程序入口 (YOLOv8 / COCO): 解析命令行 (--conf / --iou) -> 构造 deploy::YoloV8 -> app::RunModel
+│   │   └── DetectMain.cpp         # 检测程序入口 (YOLOv8 / COCO): 解析命令行 (--conf / --iou / --save-txt) -> 构造 deploy::YoloV8 -> app::RunModel
 │   ├── common/                    # 跨模块公共定义 (header-only)
 │   │   ├── CommonDefine.h         # 通道数 (kChannelNum)、warmup 次数 (kWarmupRuns) 常量
 │   │   ├── ImagenetLabels.h       # ImageNet-1k 1000 类标签表 (英文, ILSVRC2012 标准类序, constexpr string_view), 分类输出用
@@ -49,19 +50,19 @@ CVModelDeploy/
 │   ├── postprocess/               # 结果后处理 -> libcvmodeldeploy_postprocess.so; 声明在 .h, 实现在 .cpp (不是模板); 依赖 OpenCV
 │   │   ├── CMakeLists.txt         # 共享库 cvmodeldeploy_postprocess
 │   │   ├── YoloDetect.h           # YoloDetect 类声明 (静态函数) 和 Detection
-│   │   ├── YoloDetect.cpp         # YoloDetect: Decode 把 YOLOv8 检测头的输出 [1, 4 + classes, anchors] 解成 Detection 列表 (原图像素坐标 xyxy + 分数 + 类别下标), 阈值过滤和 NMS 规则与 Ultralytics 一致
+│   │   ├── YoloDetect.cpp         # YoloDetect: Decode 把 YOLOv8 检测头的输出 [1, 4 + classes, anchors] 解成 Detection 列表 (原图像素坐标 xyxy + 分数 + 类别下标), 阈值过滤和 NMS 规则与 Ultralytics 一致; ToLabelFile 把结果转成 Ultralytics save_txt 格式的标签文本 (class cx cy w h conf, 归一化, 5 位小数)
 │   │   ├── Visualize.h            # Visualize 类声明 (静态函数)
 │   │   └── Visualize.cpp          # Visualize: 画检测框和标签 (DrawDetections / DrawLabel), 类别配色 (ClassColor), 标签文本 (FormatLabel)
 │   ├── model/                     # 模型库 -> libcvmodeldeploy_model.so: 统一接口 IModel, 每个模型一个类; 依赖 deploy / preprocess / postprocess 三个库
 │   │   ├── CMakeLists.txt         # 共享库 cvmodeldeploy_model
 │   │   ├── IModel.h               # PixelFormat / ImageView / ImageInput、纯接口基类 FrameBase / ResultBase、IModel 抽象类 (PrepareFrame / RunFrame); 只依赖标准库
 │   │   ├── IModel.cpp             # FrameBase / ResultBase / IModel 三个析构函数的定义 (vtable 和 RTTI 留在库里)
-│   │   ├── ModelHelper.h          # 库内部函数声明: RequireImageInput / RequireClassOutputShape / RequireDetectionOutputShape / InferFloat / ToCvMatBgr / ValidateSaveDir / SaveAnnotated (不对外)
-│   │   ├── ModelHelper.cpp        # 输入输出形状校验、一次前向 (MakeTensorView -> Inference -> FromTensor<float>)、ImageView 转 BGR Mat (零拷贝/深拷贝、RGB2BGR、padded step)、存图 (默认 .jpg、不覆盖已有文件)
+│   │   ├── ModelHelper.h          # 库内部函数声明: RequireImageInput / RequireClassOutputShape / RequireDetectionOutputShape / InferFloat / ToCvMatBgr / ValidateSaveDir / SaveAnnotated / SaveText (不对外)
+│   │   ├── ModelHelper.cpp        # 输入输出形状校验、一次前向 (MakeTensorView -> Inference -> FromTensor<float>)、ImageView 转 BGR Mat (零拷贝/深拷贝、RGB2BGR、padded step)、存图 (默认 .jpg、不覆盖已有文件)、存标签文本 (<stem>.txt、不覆盖已有文件)
 │   │   ├── ResNet50.h             # ResNet50Config / ResNet50Frame / ResNet50Result / ResNet50 类声明
 │   │   ├── ResNet50.cpp           # ResNet50: 构造时校验参数并加载模型, 输出必须是 [1, 1000]; PrepareFrame = ImageView 转 BGR + ImagePreprocess 预处理, RunFrame = 推理 -> 取最大分量 -> 类名
-│   │   ├── YoloV8.h               # YoloV8Config / YoloV8Frame / YoloV8Result / YoloV8 类声明
-│   │   └── YoloV8.cpp             # YoloV8: 构造时校验参数并加载模型, 输出必须是 [1, 4 + 类别数, anchor 数]; PrepareFrame = ImageView 转 BGR + Letterbox 预处理, RunFrame = 推理 -> YoloDetect::Decode
+│   │   ├── YoloV8.h               # YoloV8Config (含 save_txt_dir) / YoloV8Frame / YoloV8Result / YoloV8 类声明
+│   │   └── YoloV8.cpp             # YoloV8: 构造时校验参数并加载模型, 输出必须是 [1, 4 + 类别数, anchor 数]; PrepareFrame = ImageView 转 BGR + Letterbox 预处理, RunFrame = 推理 -> YoloDetect::Decode -> 按 save_dir / save_txt_dir 存图 / 存标签
 │   └── deploy/                    # 模型部署 -> libcvmodeldeploy_deploy.so (不依赖 OpenCV; 包含 core 和 Tensor 的头文件)
 │       ├── CMakeLists.txt         # 共享库 cvmodeldeploy_deploy: 头文件路径 src 和 Threads 由这里传给单测和应用层
 │       ├── Tensor.h               # Tensor 接口 (只有头文件): DType、TensorInfo、TensorView、Tensor、MakeTensorView、FromTensor
@@ -74,7 +75,7 @@ CVModelDeploy/
 │   ├── CMakeLists.txt             # 测试构建: 一个可执行目标 + ctest 注册
 │   ├── main.cpp                   # 测试入口: InitGoogleTest + RUN_ALL_TESTS
 │   ├── app/
-│   │   └── test_AppCommon.cpp     # AppCommon: 命令行解析 (选项取值、缺值、未知选项、重复选项、数值校验)、RunSingle / RunBatch / RunModel (真实测试图 + 假 IModel: 读图组装 ImageInput、缺失图报错/跳过、PrepareFrame 与消费端异常重抛、空指针报错、参数校验、输出分发), 不需要 GPU
+│   │   └── test_AppCommon.cpp     # AppCommon: 命令行解析 (选项取值、缺值、未知选项、重复选项、数值校验、目录参数展开为图片文件)、RunSingle / RunBatch / RunModel (真实测试图 + 假 IModel: 读图组装 ImageInput、缺失图报错/跳过、PrepareFrame 与消费端异常重抛、空指针报错、参数校验、输出分发), 不需要 GPU
 │   ├── common/
 │   │   ├── test_CocoLabels.cpp    # COCO 标签表: 长度、整表哈希守卫、首尾类名
 │   │   ├── test_ImagenetLabels.cpp # ImageNet 标签表: 整表哈希守卫、长度与关键下标类名
@@ -90,12 +91,12 @@ CVModelDeploy/
 │   │   ├── test_ModelDeployImpTensorRT.cpp # TensorRT 后端真机端到端: 单张/串行/流水线批量、LoadModel 与 input_shapes 校验、InputInfos/OutputInfos、Inference 返回的 Tensor 结构、错误输入 (需 GPU; 模型路径经 CVMODELDEPLOY_ONNX_MODEL 传入, 未设置自动跳过; 每次运行从 onnx 构建 2 次 engine; 多卡用例单卡机器自动跳过)
 │   │   └── test_Tensor.cpp        # Tensor: 各 dtype 的字节宽度、shape 描述与元素个数、MakeTensorView 借用调用方缓冲、FromTensor 往返与 dtype 不匹配
 │   ├── model/
-│   │   ├── test_ModelHelper.cpp   # ModelHelper: ImageView/ImageInput 默认值、ToCvMatBgr (kBGR8 零拷贝与深拷贝、kRGB8 转 BGR、padded step、非法视图校验)、save_dir 校验、存图默认补 .jpg / 不覆盖已有文件 / 拒绝非法 source_id、加载前 RequireImageInput 抛异常、分类/检测输出形状校验 RequireClassOutputShape / RequireDetectionOutputShape (不需要 GPU)
+│   │   ├── test_ModelHelper.cpp   # ModelHelper: ImageView/ImageInput 默认值、ToCvMatBgr (kBGR8 零拷贝与深拷贝、kRGB8 转 BGR、padded step、非法视图校验)、save_dir 校验、存图默认补 .jpg / 不覆盖已有文件 / 拒绝非法 source_id、存标签文本 (命名 / 不覆盖 / 非法 source_id / 不可写目录)、加载前 RequireImageInput 抛异常、分类/检测输出形状校验 RequireClassOutputShape / RequireDetectionOutputShape (不需要 GPU)
 │   │   ├── test_ResNet50.cpp      # ResNet50: 配置默认值、结果文本 (含/不含 source_id、含 note)、构造参数校验、save_dir 指向文件、模型文件不存在 (不需要 GPU); 真机端到端 PrepareFrame / RunFrame (kBGR8 / kRGB8 / padded step / 空 source_id / 非法输入)、错误的帧类型、批量 (需 GPU, 模型路径经 CVMODELDEPLOY_ONNX_MODEL 传入, 未设置自动跳过)
-│   │   └── test_YoloV8.cpp        # YoloV8: 配置默认值、结果文本 (0 / 1 / 多个目标、含/不含 source_id、含 note、坐标取整)、构造参数校验 (img_size / conf / iou / max_det 的临界值和 NaN)、save_dir 指向文件、模型文件不存在 (不需要 GPU); 真机端到端 PrepareFrame / RunFrame (kBGR8 / kRGB8 / padded step / 空 source_id / 非法输入)、错误的帧类型、批量 (需 GPU, 模型路径经 CVMODELDEPLOY_YOLO_ONNX 传入, 未设置自动跳过)
+│   │   └── test_YoloV8.cpp        # YoloV8: 配置默认值、结果文本 (0 / 1 / 多个目标、含/不含 source_id、含 note、坐标取整)、构造参数校验 (img_size / conf / iou / max_det 的临界值和 NaN)、save_dir / save_txt_dir 指向文件、模型文件不存在 (不需要 GPU); 真机端到端 PrepareFrame / RunFrame (kBGR8 / kRGB8 / padded step / 空 source_id / 非法输入)、错误的帧类型、批量、--save-txt 端到端 (需 GPU, 模型路径经 CVMODELDEPLOY_YOLO_ONNX 传入, 未设置自动跳过)
 │   ├── postprocess/
 │   │   ├── test_Visualize.cpp     # Visualize: 配色循环、标签文本、标签不出图、超宽文本缩小、白色文字、小数坐标取整、越界框裁剪、空图异常 (不需要 GPU)
-│   │   └── test_YoloDetect.cpp    # YoloDetect: 取最大类别、置信度和 IoU 的边界、同类/跨类抑制、排序、max_det、max_nms 上限、letterbox 还原与裁剪、参数校验 (不需要 GPU); 真机端到端用例对照 Ultralytics 的参考框 (需 GPU, 模型路径经 CVMODELDEPLOY_YOLO_ONNX 传入, 未设置自动跳过)
+│   │   └── test_YoloDetect.cpp    # YoloDetect: 取最大类别、置信度和 IoU 的边界、同类/跨类抑制、排序、max_det、max_nms 上限、letterbox 还原与裁剪、参数校验、ToLabelFile 文本格式 (不需要 GPU); 真机端到端用例对照 Ultralytics 的参考框 (需 GPU, 模型路径经 CVMODELDEPLOY_YOLO_ONNX 传入, 未设置自动跳过)
 │   └── preprocess/
 │       ├── test_ImagePreprocess.cpp # ImagePreprocess: BGR->RGB/CHW 布局、ImageNet 归一化、坏路径异常 (不需要 GPU)
 │       └── test_Letterbox.cpp     # Letterbox: 等比缩放与补边位置、奇数像素归哪一侧、放大/缩小、缩放尺寸取整 (四舍六入五取偶)、线性插值、ToBlob 的 RGB/CHW/255、非连续 Mat、空图和坏参数异常 (不需要 GPU)
@@ -156,7 +157,47 @@ make -j8
 ./ResNet50Classify /path/to/model.onnx                                        # 不给图片, 默认当前目录的 fishOne.jpg
 ./YoloV8Detect /path/to/yolov8n.onnx ../assets/bus.jpg --save-dir runs/yolo   # YOLOv8 检测, 画框后的图存到 runs/yolo
 ./YoloV8Detect /path/to/yolov8n.onnx                                          # 不给图片, 默认当前目录的 bus.jpg
+./YoloV8Detect /path/to/yolov8n.onnx images/ --save-txt runs/cpp              # 目录展开为其中的图片, 每张图一个 YOLO 标签文件存到 runs/cpp
 ```
+
+# 效果验证 (YOLOv8)
+
+验证 C++ 部署 (letterbox + TensorRT + 解码 + NMS) 与 Ultralytics 的 onnx 推理是否一致：`yolo predict` 对同一批图生成参考标签，`YoloV8Detect --save-txt` 生成 C++ 标签，`scripts/compare_yolo.py` 逐图逐框比对。
+
+1、参考标签（用 onnx 而不是 .pt：.pt 预测默认 `auto=True` 矩形 letterbox，onnx 是正方形 640，与 C++ 一致）
+
+```bash
+yolo predict model=yolov8n.onnx source=images/ imgsz=640 conf=0.25 iou=0.7 save_txt=True save_conf=True project=runs/ref name=conf025
+```
+
+输出 `runs/ref/conf025/labels/<stem>.txt`，每行 `class cx cy w h conf`（归一化），空结果不写文件。
+
+2、C++ 标签（conf / iou / imgsz 必须与参考一致；已存在的 .txt 不覆盖，重跑请换目录）
+
+```bash
+./YoloV8Detect /path/to/yolov8n.onnx images/ --save-txt runs/cpp_conf025 --save-dir runs/vis_conf025
+```
+
+3、比对（`--labels` 给出真值目录时同时计算 mAP，`--names` 给出数据集 yaml 以显示类名）
+
+```bash
+python3 scripts/compare_yolo.py runs/ref/conf025/labels runs/cpp_conf025 --labels datasets/coco128/labels/train2017 --names coco128.yaml
+```
+
+退出码 0 一致 / 1 有差异 / 2 输入错误。框匹配规则：同类且（IoU >= 0.90 或归一化中心距 <= 0.005），报告漏框 / 多框 / 中心与分数漂移的最大值和均值；漂移均值接近最大值说明是系统性偏移，均值远小于最大值是数值抖动。mAP 按 Ultralytics 8.4 的定义计算（按置信度排序的贪心 IoU 匹配、COCO 101 点 AP、P/R 取平均 F1 最大的置信度），可直接与同一批图的 `yolo val` 对比。
+
+coco128 实测（128 张，FP32，TensorRT 默认 TF32）：
+
+| 对比项 | Ultralytics onnx | C++ | 说明 |
+| --- | --- | --- | --- |
+| 逐框 conf 0.25 | 649 框 | 648 框，匹配 648，漏 1，多 0 | 漏的是 conf 0.267 的 chair，框有抖动 |
+| 匹配框漂移 | 最小 IoU 0.9446，中心最大 0.0043 / 均值 0.000058，分数最大 0.0072 / 均值 0.0006（归一化） | | 均值远小于最大值，是随机抖动不是系统偏移 |
+| mAP50 conf 0.25 | 0.480（`yolo val` 0.486） | 0.480 | 与 val 的差来自 predict 与 val 对 letterbox 补边的取整方式不同，亚像素级 |
+| mAP50 conf 0.001 | 0.595（`yolo val` 0.609） | 0.594 | 两边 mAP 差 0.001 |
+
+两点注意：对比 mAP 时两边都用 `conf=0.001`（`yolo val` 的默认值），工作阈值会截掉低分框使 mAP 偏低；conf 0.001 下低分框分数几乎相等，NMS 顺序不同会让逐框比对出现大量漏框 / 多框，逐框比对只在 0.25 这类工作阈值下有意义。真值目录里没有对应图片的标签文件会被忽略（`yolo val` 只对给定图片计分），脚本会打印提示。
+
+工业数据用同样的流程：数据按 YOLO 格式标注后把 `--labels` / `--names` 换成自己的目录和数据集 yaml；没有标注时只做逐框比对。
 
 
 # 结果展示

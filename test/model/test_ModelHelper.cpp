@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -21,6 +22,31 @@ std::string CatchRuntimeError(Action&& action) {
     return e.what();
   }
   return {};
+}
+
+class TempDir {
+ public:
+  explicit TempDir(const std::string& name)
+      : m_path(std::filesystem::temp_directory_path() / "cvmodeldeploy_tests" / name) {
+    std::filesystem::remove_all(m_path);
+    std::filesystem::create_directories(m_path);
+  }
+  ~TempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(m_path, ec);
+  }
+  TempDir(const TempDir&) = delete;
+  TempDir& operator=(const TempDir&) = delete;
+
+  const std::filesystem::path& path() const { return m_path; }
+
+ private:
+  std::filesystem::path m_path;
+};
+
+std::string ReadAll(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
 TEST(ModelHelperTest, ImageViewAndImageInputHaveExpectedDefaults) {
@@ -109,17 +135,17 @@ TEST(ModelHelperTest, ToCvMatBgrRejectsInvalidViews) {
   EXPECT_THROW((void)deploy::ToCvMatBgr({pixels.data(), 4, -2, 3, 0, deploy::PixelFormat::kBGR8}),
                std::invalid_argument);
   for (int bad_channels : {0, 1, 4, -3}) {
-    EXPECT_THROW(
-        (void)deploy::ToCvMatBgr({pixels.data(), 4, 4, bad_channels, 0, deploy::PixelFormat::kBGR8}),
-        std::invalid_argument);
+    EXPECT_THROW((void)deploy::ToCvMatBgr(
+                     {pixels.data(), 4, 4, bad_channels, 0, deploy::PixelFormat::kBGR8}),
+                 std::invalid_argument);
   }
   EXPECT_THROW((void)deploy::ToCvMatBgr({pixels.data(), 4, 4, 3, 11, deploy::PixelFormat::kBGR8}),
                std::invalid_argument);
   EXPECT_THROW((void)deploy::ToCvMatBgr({pixels.data(), 4, 4, 3, 1, deploy::PixelFormat::kBGR8}),
                std::invalid_argument);
-  EXPECT_THROW((void)deploy::ToCvMatBgr(
-                   {pixels.data(), 4, 4, 3, 0, static_cast<deploy::PixelFormat>(99)}),
-               std::invalid_argument);
+  EXPECT_THROW(
+      (void)deploy::ToCvMatBgr({pixels.data(), 4, 4, 3, 0, static_cast<deploy::PixelFormat>(99)}),
+      std::invalid_argument);
 }
 
 TEST(ModelHelperTest, ValidateSaveDirAcceptsEmptyDirectoryAndMissingPath) {
@@ -167,6 +193,44 @@ TEST(ModelHelperTest, SaveAnnotatedRejectsInvalidSourceId) {
         << bad_id;
     EXPECT_FALSE(annotate_called) << bad_id;
   }
+}
+
+TEST(ModelHelperTest, ValidateSaveDirNamesTheOptionInTheMessage) {
+  const std::string message =
+      CatchRuntimeError([] { deploy::ValidateSaveDir(TEST_ASSET, "save_txt_dir"); });
+  EXPECT_EQ(message, std::string("save_txt_dir is not a directory: ") + TEST_ASSET);
+}
+
+TEST(ModelHelperTest, SaveTextWritesTheContentUnderAStemTxtName) {
+  TempDir dir("savetext_write");
+  const std::filesystem::path target = dir.path() / "cam0_0001.txt";
+  EXPECT_EQ(deploy::SaveText(dir.path(), "cam0_0001", "hello\n"), "saved: " + target.string());
+  EXPECT_EQ(ReadAll(target), "hello\n");
+
+  const std::filesystem::path frame = dir.path() / "frame_0007.txt";
+  EXPECT_EQ(deploy::SaveText(dir.path(), "line1/frame_0007.jpg", ""), "saved: " + frame.string());
+  EXPECT_TRUE(std::filesystem::exists(frame));
+  EXPECT_EQ(ReadAll(frame), "");
+}
+
+TEST(ModelHelperTest, SaveTextKeepsAnExistingFile) {
+  TempDir dir("savetext_keep");
+  const std::filesystem::path target = dir.path() / "a.txt";
+  (void)deploy::SaveText(dir.path(), "a.jpg", "first\n");
+  EXPECT_EQ(deploy::SaveText(dir.path(), "a.png", "second\n"),
+            "warn: already exists, not overwritten: " + target.string());
+  EXPECT_EQ(ReadAll(target), "first\n");
+}
+
+TEST(ModelHelperTest, SaveTextRejectsInvalidSourceIdAndUnwritableDir) {
+  TempDir dir("savetext_bad");
+  for (const char* bad_id : {"", "/", ".", "..", "dir/", "dir/.."}) {
+    EXPECT_THROW((void)deploy::SaveText(dir.path(), bad_id, "x"), std::invalid_argument) << bad_id;
+  }
+  EXPECT_EQ(
+      CatchRuntimeError([&] { (void)deploy::SaveText("/nonexistent/dir_to_fail", "a.jpg", "x"); }),
+      "Failed to write text: /nonexistent/dir_to_fail/a.txt");
+  EXPECT_TRUE(std::filesystem::is_empty(dir.path()));
 }
 
 TEST(ModelHelperTest, RequireImageInputThrowsBeforeTheModelIsLoaded) {

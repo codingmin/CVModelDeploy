@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -121,6 +123,24 @@ std::vector<Detection> YoloDetect::Decode(const std::vector<float>& output, int 
   std::vector<Detection> kept = Suppress(candidates, iou_threshold, max_det);
   MapToOriginal(kept, letterbox, original_size);
   return kept;
+}
+
+std::string YoloDetect::ToLabelFile(const std::vector<Detection>& detections,
+                                    cv::Size original_size) {
+  if (original_size.width <= 0 || original_size.height <= 0) {
+    throw std::invalid_argument("YoloDetect::ToLabelFile: original_size must be positive");
+  }
+  const float width = static_cast<float>(original_size.width);
+  const float height = static_cast<float>(original_size.height);
+  std::ostringstream text;
+  text << std::fixed << std::setprecision(5);
+  for (const Detection& detection : detections) {
+    text << detection.class_index << ' ' << (detection.x1 + detection.x2) / 2.0f / width << ' '
+         << (detection.y1 + detection.y2) / 2.0f / height << ' '
+         << (detection.x2 - detection.x1) / width << ' ' << (detection.y2 - detection.y1) / height
+         << ' ' << detection.score << '\n';
+  }
+  return text.str();
 }
 
 }

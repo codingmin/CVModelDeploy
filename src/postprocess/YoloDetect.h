@@ -29,6 +29,8 @@ class YoloDetect {
                                        int num_anchors, const LetterboxInfo& letterbox,
                                        cv::Size original_size, float conf_threshold,
                                        float iou_threshold, int max_det);
+
+  static std::string ToLabelFile(const std::vector<Detection>& detections, cv::Size original_size);
 };
 
 }

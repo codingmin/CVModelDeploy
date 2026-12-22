@@ -2,6 +2,9 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -20,6 +23,31 @@ namespace {
 const char* const kSkipYoloMessage =
     "set CVMODELDEPLOY_YOLO_ONNX=/path/to/yolov8n.onnx to enable this GPU test";
 
+class TempDir {
+ public:
+  explicit TempDir(const std::string& name)
+      : m_path(std::filesystem::temp_directory_path() / "cvmodeldeploy_tests" / name) {
+    std::filesystem::remove_all(m_path);
+    std::filesystem::create_directories(m_path);
+  }
+  ~TempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(m_path, ec);
+  }
+  TempDir(const TempDir&) = delete;
+  TempDir& operator=(const TempDir&) = delete;
+
+  const std::filesystem::path& path() const { return m_path; }
+
+ private:
+  std::filesystem::path m_path;
+};
+
+std::string ReadAll(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
 std::shared_ptr<deploy::YoloV8> GetOrLoadYoloV8() {
   static const std::shared_ptr<deploy::YoloV8> model = [] {
     const char* model_path = std::getenv("CVMODELDEPLOY_YOLO_ONNX");
@@ -29,6 +57,10 @@ std::shared_ptr<deploy::YoloV8> GetOrLoadYoloV8() {
     return std::make_shared<deploy::YoloV8>(model_path);
   }();
   return model;
+}
+
+const char* GetYoloModelPath() {
+  return std::getenv("CVMODELDEPLOY_YOLO_ONNX");
 }
 
 template <class Action>
@@ -49,6 +81,7 @@ TEST(YoloV8Test, ConfigAndStructsHaveExpectedDefaults) {
   EXPECT_FLOAT_EQ(config.iou, deploy::YoloV8::kDefaultIou);
   EXPECT_EQ(config.max_det, deploy::YoloV8::kDefaultMaxDet);
   EXPECT_TRUE(config.save_dir.empty());
+  EXPECT_TRUE(config.save_txt_dir.empty());
 
   const deploy::YoloV8Frame frame;
   EXPECT_TRUE(frame.source_id.empty());
@@ -120,6 +153,42 @@ TEST(YoloV8Test, ConstructorRejectsSaveDirThatIsAFile) {
   EXPECT_EQ(message, std::string("save_dir is not a directory: ") + YOLO_TEST_ASSET);
 }
 
+TEST(YoloV8Test, ConstructorRejectsSaveTxtDirThatIsAFile) {
+  deploy::YoloV8Config config;
+  config.save_txt_dir = YOLO_TEST_ASSET;
+  const std::string message =
+      CatchRuntimeError([&] { (void)deploy::YoloV8("unused.onnx", config); });
+  EXPECT_EQ(message, std::string("save_txt_dir is not a directory: ") + YOLO_TEST_ASSET);
+}
+
+TEST(YoloV8Test, EndToEndSaveTxtWritesOneLabelFileAndKeepsIt) {
+  const char* model_path = GetYoloModelPath();
+  if (model_path == nullptr) {
+    GTEST_SKIP() << kSkipYoloMessage;
+  }
+  TempDir dir("yolo_save_txt");
+  deploy::YoloV8Config config;
+  config.save_txt_dir = dir.path();
+  deploy::YoloV8 model(model_path, config);
+  ASSERT_TRUE(std::filesystem::exists(dir.path()));
+
+  const std::unique_ptr<deploy::ResultBase> result = app::RunSingle(model, YOLO_TEST_ASSET);
+  auto* typed = dynamic_cast<deploy::YoloV8Result*>(result.get());
+  ASSERT_NE(typed, nullptr);
+  const std::filesystem::path target = dir.path() / "bus.txt";
+  EXPECT_EQ(typed->note, "saved: " + target.string());
+  EXPECT_EQ(ReadAll(target),
+            deploy::YoloDetect::ToLabelFile(typed->detections, cv::Size(810, 1080)));
+  EXPECT_EQ(typed->detections.size(), 5u);
+
+  const std::unique_ptr<deploy::ResultBase> again = app::RunSingle(model, YOLO_TEST_ASSET);
+  EXPECT_NE(again->Format().find("warn: already exists, not overwritten: " + target.string()),
+            std::string::npos);
+  EXPECT_EQ(std::distance(std::filesystem::directory_iterator(dir.path()),
+                          std::filesystem::directory_iterator{}),
+            1);
+}
+
 TEST(YoloV8Test, ConstructorThrowsOnMissingModelFile) {
   EXPECT_THROW((deploy::YoloV8("/nonexistent/yolov8n.onnx")), std::runtime_error);
 }
@@ -137,8 +206,8 @@ TEST(YoloV8Test, EndToEndPrepareFrameAndRunFrameDetectMemoryInputs) {
 
   deploy::IModel& base = *model;
   deploy::ImageInput bgr_input;
-  bgr_input.image = {image.data, image.cols, image.rows, image.channels(), image.step,
-                     deploy::PixelFormat::kBGR8};
+  bgr_input.image = {image.data,       image.cols, image.rows,
+                     image.channels(), image.step, deploy::PixelFormat::kBGR8};
   bgr_input.source_id = YOLO_TEST_ASSET;
 
   std::unique_ptr<deploy::FrameBase> frame = base.PrepareFrame(bgr_input);
@@ -163,8 +232,8 @@ TEST(YoloV8Test, EndToEndPrepareFrameAndRunFrameDetectMemoryInputs) {
   cv::Mat rgb;
   cv::cvtColor(image, rgb, cv::COLOR_BGR2RGB);
   deploy::ImageInput rgb_input;
-  rgb_input.image = {rgb.data, rgb.cols, rgb.rows, rgb.channels(), rgb.step,
-                     deploy::PixelFormat::kRGB8};
+  rgb_input.image = {rgb.data,       rgb.cols, rgb.rows,
+                     rgb.channels(), rgb.step, deploy::PixelFormat::kRGB8};
   rgb_input.source_id = "cam0_0001";
   std::unique_ptr<deploy::FrameBase> rgb_frame = base.PrepareFrame(rgb_input);
   const std::unique_ptr<deploy::ResultBase> rgb_result = base.RunFrame(*rgb_frame);
@@ -180,8 +249,8 @@ TEST(YoloV8Test, EndToEndPrepareFrameAndRunFrameDetectMemoryInputs) {
     std::memcpy(padded.data() + static_cast<size_t>(r) * padded_step, image.ptr(r), row_bytes);
   }
   deploy::ImageInput padded_input;
-  padded_input.image = {padded.data(), image.cols, image.rows, 3, padded_step,
-                        deploy::PixelFormat::kBGR8};
+  padded_input.image = {
+      padded.data(), image.cols, image.rows, 3, padded_step, deploy::PixelFormat::kBGR8};
   std::unique_ptr<deploy::FrameBase> padded_frame = base.PrepareFrame(padded_input);
   const std::unique_ptr<deploy::ResultBase> padded_result = base.RunFrame(*padded_frame);
   auto* typed_padded = dynamic_cast<deploy::YoloV8Result*>(padded_result.get());

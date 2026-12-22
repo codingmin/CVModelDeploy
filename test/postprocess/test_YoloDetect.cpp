@@ -312,6 +312,20 @@ TEST(YoloDetectTest, DecodeThrowsOnMismatchedSizesAndArguments) {
   EXPECT_NO_THROW(Decode(output, 2));
 }
 
+TEST(YoloDetectTest, ToLabelFileWritesNormalizedLinesWithFiveDecimals) {
+  EXPECT_TRUE(deploy::YoloDetect::ToLabelFile({}, cv::Size(100, 50)).empty());
+
+  const std::vector<deploy::Detection> detections{{0.0f, 0.0f, 100.0f, 50.0f, 0.5f, 3},
+                                                  {200.0f, 100.0f, 400.0f, 200.0f, 0.890207f, 56}};
+  EXPECT_EQ(deploy::YoloDetect::ToLabelFile(detections, cv::Size(400, 200)),
+            "3 0.12500 0.12500 0.25000 0.25000 0.50000\n"
+            "56 0.75000 0.75000 0.50000 0.50000 0.89021\n");
+  EXPECT_THROW((void)deploy::YoloDetect::ToLabelFile(detections, cv::Size(0, 200)),
+               std::invalid_argument);
+  EXPECT_THROW((void)deploy::YoloDetect::ToLabelFile(detections, cv::Size(400, -1)),
+               std::invalid_argument);
+}
+
 std::shared_ptr<deploy::ModelDeploy> GetOrLoadYolo() {
   static const std::shared_ptr<deploy::ModelDeploy> model = [] {
     const char* model_path = std::getenv("CVMODELDEPLOY_YOLO_ONNX");

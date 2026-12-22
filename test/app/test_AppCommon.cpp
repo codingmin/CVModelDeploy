@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <span>
@@ -14,6 +15,31 @@
 #include <gtest/gtest.h>
 
 namespace {
+
+class TempDir {
+ public:
+  explicit TempDir(const std::string& name)
+      : m_path(std::filesystem::temp_directory_path() / "cvmodeldeploy_tests" / name) {
+    std::filesystem::remove_all(m_path);
+    std::filesystem::create_directories(m_path);
+  }
+  ~TempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(m_path, ec);
+  }
+  TempDir(const TempDir&) = delete;
+  TempDir& operator=(const TempDir&) = delete;
+
+  const std::filesystem::path& path() const { return m_path; }
+
+ private:
+  std::filesystem::path m_path;
+};
+
+void Touch(const std::filesystem::path& path) {
+  std::ofstream out(path);
+  out << 'x';
+}
 
 struct Args {
   std::vector<std::string> text;
@@ -58,8 +84,7 @@ class FakeModel final : public deploy::IModel {
     }
     auto frame = std::make_unique<FakeFrame>();
     frame->source_id = input.source_id;
-    frame->payload =
-        std::to_string(input.image.width) + "x" + std::to_string(input.image.height);
+    frame->payload = std::to_string(input.image.width) + "x" + std::to_string(input.image.height);
     return frame;
   }
 
@@ -161,6 +186,38 @@ TEST(AppCommonTest, ParseArgumentsRejectsABadImgSize) {
 TEST(AppCommonTest, ParseArgumentsRejectsASaveDirThatIsAFile) {
   Args args{"prog", "model.onnx", "--save-dir", TEST_ASSET};
   EXPECT_EQ(ParseError(args, {}), std::string("--save-dir is not a directory: ") + TEST_ASSET);
+}
+
+TEST(AppCommonTest, ParseArgumentsExpandsADirectoryToItsSortedImageFiles) {
+  TempDir dir("expand_dir");
+  std::filesystem::create_directories(dir.path() / "sub");
+  for (const char* name : {"b.PNG", "a.jpg", "c.txt", "d.jpeg", "sub/e.jpg"}) {
+    Touch(dir.path() / name);
+  }
+  Args args{"prog", "model.onnx", dir.path().string()};
+  const app::CommandLine command_line = app::ParseArguments(args.argc(), args.argv.data(), 224, {});
+  EXPECT_EQ(command_line.image_paths, (std::vector<std::string>{(dir.path() / "a.jpg").string(),
+                                                                (dir.path() / "b.PNG").string(),
+                                                                (dir.path() / "d.jpeg").string()}));
+}
+
+TEST(AppCommonTest, ParseArgumentsKeepsFilesAndExpandsDirectoriesInOrder) {
+  TempDir dir("expand_mixed");
+  for (const char* name : {"a.jpg", "b.jpg"}) {
+    Touch(dir.path() / name);
+  }
+  Args args{"prog", "model.onnx", "x.jpg", dir.path().string(), "y.png"};
+  const app::CommandLine command_line = app::ParseArguments(args.argc(), args.argv.data(), 224, {});
+  EXPECT_EQ(command_line.image_paths,
+            (std::vector<std::string>{"x.jpg", (dir.path() / "a.jpg").string(),
+                                      (dir.path() / "b.jpg").string(), "y.png"}));
+}
+
+TEST(AppCommonTest, ParseArgumentsRejectsADirectoryWithoutImages) {
+  TempDir dir("expand_empty");
+  Touch(dir.path() / "notes.txt");
+  Args args{"prog", "model.onnx", dir.path().string()};
+  EXPECT_EQ(ParseError(args, {}), "no images found in directory: " + dir.path().string());
 }
 
 TEST(AppCommonTest, ParseArgumentsHandsExtraOptionsToTheirHandlers) {
@@ -381,8 +438,8 @@ TEST(AppCommonTest, RunModelDispatchesEmptySingleAndBatch) {
   EXPECT_EQ(single_out.find("[Batch]"), std::string::npos);
 
   FakeModel batch_model;
-  const std::string batch_out = CaptureStdout(
-      [&] { app::RunModel(batch_model, {TEST_ASSET, YOLO_TEST_ASSET, TEST_ASSET}); });
+  const std::string batch_out =
+      CaptureStdout([&] { app::RunModel(batch_model, {TEST_ASSET, YOLO_TEST_ASSET, TEST_ASSET}); });
   EXPECT_EQ(batch_model.prepare_calls.load(), 3);
   EXPECT_EQ(batch_model.run_calls.load(), 3);
   EXPECT_NE(batch_out.find("[Batch] 3/3 images"), std::string::npos);

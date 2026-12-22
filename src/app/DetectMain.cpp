@@ -10,6 +10,7 @@ namespace {
 constexpr char kDefaultImage[] = "bus.jpg";
 constexpr char kConfOption[] = "--conf";
 constexpr char kIouOption[] = "--iou";
+constexpr char kSaveTxtOption[] = "--save-txt";
 
 void PrintHelp(const char* program) {
   std::cout
@@ -19,20 +20,26 @@ void PrintHelp(const char* program) {
       << " <onnx_model_path> [image_path ...] [options]\n\n"
          "Arguments:\n"
          "  onnx_model_path  ONNX model file (required)\n"
-         "  image_path       Images to run (optional, default bus.jpg)\n\n"
+         "  image_path       Images or directories to run (optional, default bus.jpg); a "
+         "directory is expanded to its image files\n\n"
          "Options:\n"
          "  --imgsz N        Model input size, default 640 (must match the onnx export size)\n"
          "  --conf F         Confidence threshold, default 0.25\n"
          "  --iou F          NMS IoU threshold, default 0.7\n"
          "  --save-dir DIR   Save annotated images to DIR, "
          "existing files are not overwritten\n"
+         "  --save-txt DIR   Save one YOLO label file per image to DIR (class cx cy w h conf, "
+         "normalized, Ultralytics save_txt format), existing files are not overwritten\n"
          "  -h, --help       Show this help and exit\n\n"
          "One image runs directly, several images run through InferPipeline.\n\n"
          "Example:\n  "
       << program
       << " yolov8n.onnx bus.jpg\n"
          "  "
-      << program << " yolov8n.onnx a.jpg b.jpg c.jpg --save-dir runs/yolo" << std::endl;
+      << program
+      << " yolov8n.onnx a.jpg b.jpg c.jpg --save-dir runs/yolo\n"
+         "  "
+      << program << " yolov8n.onnx images/ --save-txt runs/cpp" << std::endl;
 }
 
 }
@@ -59,6 +66,7 @@ int main(int argc, char* argv[]) {
          [&config](const std::string& value) {
            config.iou = app::ParseThreshold(value, kIouOption);
          }},
+        {kSaveTxtOption, [&config](const std::string& value) { config.save_txt_dir = value; }},
     };
     app::CommandLine command_line =
         app::ParseArguments(argc, argv, deploy::YoloV8::kDefaultImgSize, options);

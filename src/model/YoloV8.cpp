@@ -13,6 +13,17 @@
 
 namespace deploy {
 
+namespace {
+
+void AppendNote(std::string& note, const std::string& line) {
+  if (!note.empty()) {
+    note += '\n';
+  }
+  note += line;
+}
+
+}
+
 std::string YoloV8Result::Format() const {
   std::ostringstream text;
   if (!source_id.empty()) {
@@ -44,6 +55,7 @@ YoloV8::YoloV8(const std::string& model_path, YoloV8Config config) : m_config(st
     throw std::invalid_argument("YoloV8: max_det must be at least 1");
   }
   ValidateSaveDir(m_config.save_dir);
+  ValidateSaveDir(m_config.save_txt_dir, "save_txt_dir");
   m_model.LoadModel(model_path, {{1, kChannelNum, m_config.img_size, m_config.img_size}});
   const TensorInfo input = RequireImageInput(m_model);
   const std::vector<TensorInfo> output_infos = m_model.OutputInfos();
@@ -57,6 +69,9 @@ YoloV8::YoloV8(const std::string& model_path, YoloV8Config config) : m_config(st
   }
   if (!m_config.save_dir.empty()) {
     std::filesystem::create_directories(m_config.save_dir);
+  }
+  if (!m_config.save_txt_dir.empty()) {
+    std::filesystem::create_directories(m_config.save_txt_dir);
   }
 }
 
@@ -88,11 +103,17 @@ std::unique_ptr<ResultBase> YoloV8::RunFrame(FrameBase& frame) {
                          typed->original_size, m_config.conf, m_config.iou, m_config.max_det);
   result->class_names = m_class_names;
   if (!typed->image.empty()) {
-    result->note = SaveAnnotated(m_config.save_dir, typed->source_id, [this, typed, &result] {
-      cv::Mat canvas = typed->image.clone();
-      Visualize::DrawDetections(canvas, result->detections, m_class_names);
-      return canvas;
-    });
+    AppendNote(result->note,
+               SaveAnnotated(m_config.save_dir, typed->source_id, [this, typed, &result] {
+                 cv::Mat canvas = typed->image.clone();
+                 Visualize::DrawDetections(canvas, result->detections, m_class_names);
+                 return canvas;
+               }));
+  }
+  if (!m_config.save_txt_dir.empty()) {
+    AppendNote(result->note,
+               SaveText(m_config.save_txt_dir, typed->source_id,
+                        YoloDetect::ToLabelFile(result->detections, typed->original_size)));
   }
   return result;
 }

@@ -1,10 +1,12 @@
 #include "app/AppCommon.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include <opencv2/core.hpp>
@@ -15,6 +17,39 @@
 namespace app {
 
 namespace {
+
+constexpr std::string_view kImageExtensions[] = {".jpg", ".jpeg", ".png", ".bmp",
+                                                 ".tif", ".tiff", ".webp"};
+
+bool IsImageFile(const std::filesystem::path& path) {
+  std::string extension = path.extension().string();
+  std::ranges::transform(extension, extension.begin(),
+                         [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return std::ranges::find(kImageExtensions, extension) != std::end(kImageExtensions);
+}
+
+std::vector<std::string> ExpandDirectories(const std::vector<std::string>& paths) {
+  std::vector<std::string> expanded;
+  for (const std::string& path : paths) {
+    if (!std::filesystem::is_directory(path)) {
+      expanded.push_back(path);
+      continue;
+    }
+    std::vector<std::string> images;
+    for (const std::filesystem::directory_entry& entry :
+         std::filesystem::directory_iterator(path)) {
+      if (entry.is_regular_file() && IsImageFile(entry.path())) {
+        images.push_back(entry.path().string());
+      }
+    }
+    if (images.empty()) {
+      throw std::runtime_error("no images found in directory: " + path);
+    }
+    std::ranges::sort(images);
+    expanded.insert(expanded.end(), images.begin(), images.end());
+  }
+  return expanded;
+}
 
 deploy::ImageInput MakeImageInput(const cv::Mat& image, const std::string& path) {
   deploy::ImageInput input;
@@ -104,7 +139,7 @@ CommandLine ParseArguments(int argc, char* argv[], int default_img_size,
     throw std::runtime_error("--save-dir is not a directory: " + command_line.save_dir.string());
   }
   command_line.model_path = positional.front();
-  command_line.image_paths.assign(positional.begin() + 1, positional.end());
+  command_line.image_paths = ExpandDirectories({positional.begin() + 1, positional.end()});
   return command_line;
 }
 
@@ -174,8 +209,7 @@ void Report(const deploy::ResultBase& result) {
 }
 
 void PrintBatch(const BatchStats& stats) {
-  const double throughput =
-      stats.elapsed_ms > 0.0 ? stats.done * 1000.0 / stats.elapsed_ms : 0.0;
+  const double throughput = stats.elapsed_ms > 0.0 ? stats.done * 1000.0 / stats.elapsed_ms : 0.0;
   std::cout << "[Batch] " << stats.done << "/" << stats.submitted << " images in "
             << stats.elapsed_ms << " ms (" << throughput << " img/s)" << std::endl;
 }
