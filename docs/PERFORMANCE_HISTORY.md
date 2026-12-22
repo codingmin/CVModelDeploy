@@ -6,13 +6,13 @@
 | 1、固定输入shape | [28be0c4](https://github.com/codingmin/CVModelDeploy/commit/28be0c4490b1e3d5e80e28b544c91a0f68fd2d4b)（2026-11-07） | profile范围过大，卷积回退到generic kernel | 推理阶段约81ms降到约1.6ms |
 | 2、warmup | [c3bfe14](https://github.com/codingmin/CVModelDeploy/commit/c3bfe14a8ce5cd071d5701b6e916086fa1fb5a93)（2026-11-08） | 前几次推理明显偏慢 | 第一次推理约50ms的一次性开销移到LoadModel里 |
 | 3、多线程读取解码 | [9fda5dc](https://github.com/codingmin/CVModelDeploy/commit/9fda5dc989273af2eb57640b0987e9b19e22d317)（2026-11-27） | 单线程imread解码成为批量推理的瓶颈 | 32张图片约202ms降到约61~75ms |
-| 4、FP16 推理（opt-in） | perf-yolov8 分支，2026-12-22 | GPU 以 FP32/TF32 跑，Tensor Core 利用率 4.8%，kernel 受带宽和延迟限制 | 单张 inference 阶段 2.64 ms -> 1.77 ms（-31%），整帧 5.05 ms -> 4.17 ms（-16%）；检测框与 FP32 的差：归一化中心 ≤ 0.008、分数 ≤ 0.02，coco128 mAP50 持平（0.594 vs 0.595） |
-| 5、Decode argmax 改 class-major | perf-yolov8 分支，2026-12-22 | 每个 anchor 跨 80 行取最大分数，相邻读取相隔 33.6 KB，672k 次访问几乎全部缓存未命中 | decode 阶段 1.65 ms -> 0.25 ms（min，-85%），FP16 整帧 4.17 ms -> 2.95 ms（-29%）；对同一输出张量检测结果逐位相同 |
-| 6、输出零拷贝（InferViews） | perf-yolov8 分支，2026-12-22 | 输出在 CPU 侧拷 2 次、每次迭代新分配 2 块 2.8 MB 缓冲 | inference 阶段 -0.23 ms（同一时间窗 A/B），FP16 整帧 2.84 ms -> 2.53 ms（-11%）；结果不变 |
-| 7、engine 缓存 | perf-yolov8 分支，2026-12-22 | 每次启动都从 onnx 构建 engine：yolov8n FP32 40 s、FP16 154 s | `YoloV8Detect` 启动 40.2 s -> 0.45 s（FP32）、154.1 s -> 0.34 s（FP16）；每帧耗时不变 |
-| 8、builder 优化等级可配 | perf-yolov8 分支，2026-12-22 | builder 默认等级 3 按 启发式 选 tactic，不一定是更快的 kernel（trtexec 实测 opt5 GPU 时间 -7%） | FP16 inference 阶段 1.78 -> 1.60 ms（min，-10%），整帧 2.82 -> 2.65 ms（median，-6%）；FP32 没有收益；默认仍为 3，`--opt-level 5` 按需打开 |
-| 9、CUDA Graph | perf-yolov8 分支，2026-12-22 | 177 个 kernel 逐个 launch，CPU launch 开销和 kernel 间空转约 0.12~0.16 ms | FP16 inference 阶段 1.63 -> 1.47 ms（min，-10%），整帧 2.65 -> 2.50（-5.5%）；FP32 整帧 -3.5%；结果与 enqueueV3 逐位相同 |
-| 10、GPU 预处理（opt-in） | perf-yolov8 分支，2026-12-22 | 预处理 0.72 ms 的单线程 CPU 工作 + 4.9 MB blob 拷进 pinned 再 H2D，这段时间 GPU 空转 | FP16 整帧 2.46 -> 1.57 ms/iter（-36%），FP32 3.32 -> 2.40（-28%）；blob 与 CPU 路径逐位相同，coco128 标签文件逐字节一致 |
+| 4、FP16 推理（opt-in） | [fe41902](https://github.com/codingmin/CVModelDeploy/commit/fe4190208690998489387c21ad7e5fdb73143f2e)（2026-12-22） | GPU 以 FP32/TF32 跑，Tensor Core 利用率 4.8%，kernel 受带宽和延迟限制 | 单张 inference 阶段 2.64 ms -> 1.77 ms（-31%），整帧 5.05 ms -> 4.17 ms（-16%）；检测框与 FP32 的差：归一化中心 ≤ 0.008、分数 ≤ 0.02，coco128 mAP50 持平（0.594 vs 0.595） |
+| 5、Decode argmax 改 class-major | [0a1ae68](https://github.com/codingmin/CVModelDeploy/commit/0a1ae6887dbc6e40974cf7f68e92b0490cf05e82)（2026-12-22） | 每个 anchor 跨 80 行取最大分数，相邻读取相隔 33.6 KB，672k 次访问几乎全部缓存未命中 | decode 阶段 1.65 ms -> 0.25 ms（min，-85%），FP16 整帧 4.17 ms -> 2.95 ms（-29%）；对同一输出张量检测结果逐位相同 |
+| 6、输出零拷贝（InferViews） | [ee4613c](https://github.com/codingmin/CVModelDeploy/commit/ee4613c8416907e0d19407b10c56b88ada6f058a)（2026-12-22） | 输出在 CPU 侧拷 2 次、每次迭代新分配 2 块 2.8 MB 缓冲 | inference 阶段 -0.23 ms（同一时间窗 A/B），FP16 整帧 2.84 ms -> 2.53 ms（-11%）；结果不变 |
+| 7、engine 缓存 | [581c56c](https://github.com/codingmin/CVModelDeploy/commit/581c56c6b9e19c6a4aa44c5560cc67b313528051)（2026-12-22） | 每次启动都从 onnx 构建 engine：yolov8n FP32 40 s、FP16 154 s | `YoloV8Detect` 启动 40.2 s -> 0.45 s（FP32）、154.1 s -> 0.34 s（FP16）；每帧耗时不变 |
+| 8、builder 优化等级可配 | [c1497d6](https://github.com/codingmin/CVModelDeploy/commit/c1497d6f5838d197fa6107859ea5717c4d2dc5ab)（2026-12-22） | builder 默认等级 3 按 启发式 选 tactic，不一定是更快的 kernel（trtexec 实测 opt5 GPU 时间 -7%） | FP16 inference 阶段 1.78 -> 1.60 ms（min，-10%），整帧 2.82 -> 2.65 ms（median，-6%）；FP32 没有收益；默认仍为 3，`--opt-level 5` 按需打开 |
+| 9、CUDA Graph | [b5d5815](https://github.com/codingmin/CVModelDeploy/commit/b5d58154d48d4d1fcbf76d15d809252262f1cc0c)（2026-12-22） | 177 个 kernel 逐个 launch，CPU launch 开销和 kernel 间空转约 0.12~0.16 ms | FP16 inference 阶段 1.63 -> 1.47 ms（min，-10%），整帧 2.65 -> 2.50（-5.5%）；FP32 整帧 -3.5%；结果与 enqueueV3 逐位相同 |
+| 10、GPU 预处理（opt-in） | [8a026e9](https://github.com/codingmin/CVModelDeploy/commit/8a026e900d3b5dd5f35ba1247fde33321e0e52bf)（2026-12-22） | 预处理 0.72 ms 的单线程 CPU 工作 + 4.9 MB blob 拷进 pinned 再 H2D，这段时间 GPU 空转 | FP16 整帧 2.46 -> 1.57 ms/iter（-36%），FP32 3.32 -> 2.40（-28%）；blob 与 CPU 路径逐位相同，coco128 标签文件逐字节一致 |
 
 前三个优化有先后依赖：先让GPU算得快（优化1），再处理第一次推理慢（优化2）；GPU侧快了约50倍之后，CPU侧读图解码才暴露成新的瓶颈（优化3）。优化4起是 YOLOv8 在 Nsight 分析（[分析文档](/home/dai/Desktop/dai/docs/AI/CVModelDeploy-YOLOv8-Nsight瓶颈分析与优化方案-2026-12-21.md)）基础上按瓶颈逐项做的，下面逐项记录原理和实测。
 
@@ -32,7 +32,7 @@
 - 同上机器；模型 yolov8n.onnx（Ultralytics 官方导出，FP32，`images` [1,3,640,640] -> `output0` [1,84,8400]）；图片 bus.jpg 810x1080
 - 测量工具 `yolo_prof_driver`（仓库外的 profiling 目录，用法见分析文档第 8 节）：帧已在内存（`--read once`），50 次迭代，每轮从 onnx 构建 engine（优化 7 之后改为读 `build/.cvmodeldeploy/` 下的缓存，构建结果相同，每帧耗时不受影响）；`--mode stage` 拆成 resize / toBlob / inference / decode 四个 NVTX 阶段，`--mode model` 走仓库 `YoloV8` 类（PrepareFrame / RunFrame）
 - GPU 被桌面占用，单轮数字有 ±3% 抖动，偶尔出现整轮翻倍的离群值；对比时同一段时间内交替测，每档 3 轮，看 min / median，不看 mean
-- 精度验证：coco128（128 张）用 `YoloV8Detect --save-txt` 导出标签，`scripts/compare_yolo.py` 逐框对照 Ultralytics onnx 推理，并用真值算 mAP50（README"效果验证"）
+- 精度验证：coco128（128 张）用 `YoloV8Detect --save-txt` 导出标签，`scripts/compare_yolo.py` 逐框对照 Ultralytics onnx 推理，并用真值算 mAP50（README"效果验证"）；两个工具在 [973717e](https://github.com/codingmin/CVModelDeploy/commit/973717ef90493105f1a4484c4cb2b106e92452d9) 加入
 - 基线（优化 3 之后）：stage 5.05 / 5.07 ms/iter（min / median）= resize 0.31 + toBlob 0.44 + inference 2.64 + decode 1.65；model 4.97 / 5.03 = PrepareFrame 0.76 + RunFrame 4.21
 
 ### 4、FP16 推理（opt-in，`--fp16`）
