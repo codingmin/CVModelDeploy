@@ -11,6 +11,7 @@ constexpr char kDefaultImage[] = "bus.jpg";
 constexpr char kConfOption[] = "--conf";
 constexpr char kIouOption[] = "--iou";
 constexpr char kSaveTxtOption[] = "--save-txt";
+constexpr char kFp16Flag[] = "--fp16";
 
 void PrintHelp(const char* program) {
   std::cout
@@ -26,6 +27,8 @@ void PrintHelp(const char* program) {
          "  --imgsz N        Model input size, default 640 (must match the onnx export size)\n"
          "  --conf F         Confidence threshold, default 0.25\n"
          "  --iou F          NMS IoU threshold, default 0.7\n"
+         "  --fp16           Build the engine with FP16 allowed (input and output stay FP32), "
+         "default FP32\n"
          "  --save-dir DIR   Save annotated images to DIR, "
          "existing files are not overwritten\n"
          "  --save-txt DIR   Save one YOLO label file per image to DIR (class cx cy w h conf, "
@@ -39,7 +42,10 @@ void PrintHelp(const char* program) {
       << program
       << " yolov8n.onnx a.jpg b.jpg c.jpg --save-dir runs/yolo\n"
          "  "
-      << program << " yolov8n.onnx images/ --save-txt runs/cpp" << std::endl;
+      << program
+      << " yolov8n.onnx images/ --save-txt runs/cpp\n"
+         "  "
+      << program << " yolov8n.onnx bus.jpg --fp16" << std::endl;
 }
 
 }
@@ -68,8 +74,11 @@ int main(int argc, char* argv[]) {
          }},
         {kSaveTxtOption, [&config](const std::string& value) { config.save_txt_dir = value; }},
     };
+    const app::Flag flags[] = {
+        {kFp16Flag, [&config] { config.precision = deploy::Precision::kFP16; }},
+    };
     app::CommandLine command_line =
-        app::ParseArguments(argc, argv, deploy::YoloV8::kDefaultImgSize, options);
+        app::ParseArguments(argc, argv, deploy::YoloV8::kDefaultImgSize, options, flags);
     if (command_line.image_paths.empty()) {
       command_line.image_paths.emplace_back(kDefaultImage);
     }
@@ -77,7 +86,8 @@ int main(int argc, char* argv[]) {
     config.save_dir = command_line.save_dir;
 
     std::cout << "Model: " << command_line.model_path << std::endl;
-    std::cout << "Building engine from ONNX ..." << std::endl;
+    std::cout << "Building engine from ONNX (" << deploy::ToString(config.precision) << ") ..."
+              << std::endl;
     deploy::YoloV8 model(command_line.model_path, config);
     app::RunModel(model, command_line.image_paths);
   } catch (const std::exception& e) {

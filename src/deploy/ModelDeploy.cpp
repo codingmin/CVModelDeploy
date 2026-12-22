@@ -15,8 +15,9 @@ ModelDeploy::ModelDeploy() : m_impl(std::make_unique<ModelDeployImpTensorRT>()) 
 ModelDeploy::~ModelDeploy() = default;
 
 void ModelDeploy::LoadModel(const std::string& model_path,
-                            const std::vector<std::vector<int64_t>>& input_shapes) {
-  m_impl->LoadModel(model_path, input_shapes);
+                            const std::vector<std::vector<int64_t>>& input_shapes,
+                            Precision precision) {
+  m_impl->LoadModel(model_path, input_shapes, precision);
 }
 
 std::vector<TensorInfo> ModelDeploy::InputInfos() const {

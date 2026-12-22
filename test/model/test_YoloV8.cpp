@@ -1,5 +1,6 @@
 #include "model/YoloV8.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -63,6 +64,56 @@ const char* GetYoloModelPath() {
   return std::getenv("CVMODELDEPLOY_YOLO_ONNX");
 }
 
+std::shared_ptr<deploy::YoloV8> GetOrLoadYoloV8Fp16() {
+  static const std::shared_ptr<deploy::YoloV8> model = [] {
+    if (GetYoloModelPath() == nullptr) {
+      return std::shared_ptr<deploy::YoloV8>{};
+    }
+    deploy::YoloV8Config config;
+    config.precision = deploy::Precision::kFP16;
+    return std::make_shared<deploy::YoloV8>(GetYoloModelPath(), config);
+  }();
+  return model;
+}
+
+float BoxIou(const deploy::Detection& a, const deploy::Detection& b) {
+  const float inter_w = std::max(0.0f, std::min(a.x2, b.x2) - std::max(a.x1, b.x1));
+  const float inter_h = std::max(0.0f, std::min(a.y2, b.y2) - std::max(a.y1, b.y1));
+  const float inter = inter_w * inter_h;
+  const float area_a = (a.x2 - a.x1) * (a.y2 - a.y1);
+  const float area_b = (b.x2 - b.x1) * (b.y2 - b.y1);
+  return inter <= 0.0f ? 0.0f : inter / (area_a + area_b - inter);
+}
+
+void ExpectCloseDetections(const std::vector<deploy::Detection>& expect,
+                           const std::vector<deploy::Detection>& actual, float pixel_tolerance,
+                           float score_tolerance) {
+  ASSERT_EQ(actual.size(), expect.size());
+  std::vector<bool> used(actual.size(), false);
+  for (const deploy::Detection& e : expect) {
+    int best = -1;
+    float best_iou = 0.0f;
+    for (size_t j = 0; j < actual.size(); ++j) {
+      if (used[j] || actual[j].class_index != e.class_index) {
+        continue;
+      }
+      const float v = BoxIou(e, actual[j]);
+      if (v > best_iou) {
+        best = static_cast<int>(j);
+        best_iou = v;
+      }
+    }
+    ASSERT_GE(best, 0) << "no match for class " << e.class_index;
+    used[best] = true;
+    EXPECT_GT(best_iou, 0.8f) << "class " << e.class_index;
+    EXPECT_NEAR(actual[best].x1, e.x1, pixel_tolerance);
+    EXPECT_NEAR(actual[best].y1, e.y1, pixel_tolerance);
+    EXPECT_NEAR(actual[best].x2, e.x2, pixel_tolerance);
+    EXPECT_NEAR(actual[best].y2, e.y2, pixel_tolerance);
+    EXPECT_NEAR(actual[best].score, e.score, score_tolerance);
+  }
+}
+
 template <class Action>
 std::string CatchRuntimeError(Action&& action) {
   try {
@@ -80,6 +131,7 @@ TEST(YoloV8Test, ConfigAndStructsHaveExpectedDefaults) {
   EXPECT_FLOAT_EQ(config.conf, deploy::YoloV8::kDefaultConf);
   EXPECT_FLOAT_EQ(config.iou, deploy::YoloV8::kDefaultIou);
   EXPECT_EQ(config.max_det, deploy::YoloV8::kDefaultMaxDet);
+  EXPECT_EQ(config.precision, deploy::Precision::kFP32);
   EXPECT_TRUE(config.save_dir.empty());
   EXPECT_TRUE(config.save_txt_dir.empty());
 
@@ -143,6 +195,38 @@ TEST(YoloV8Test, ConstructorRejectsInvalidConfigValues) {
     config.max_det = bad_max_det;
     EXPECT_THROW((deploy::YoloV8("unused.onnx", config)), std::invalid_argument);
   }
+  for (int bad_precision : {-1, 2, 99}) {
+    deploy::YoloV8Config config;
+    config.precision = static_cast<deploy::Precision>(bad_precision);
+    EXPECT_THROW((deploy::YoloV8("unused.onnx", config)), std::invalid_argument);
+  }
+}
+
+TEST(YoloV8Test, EndToFp16StaysCloseToFp32Detections) {
+  const std::shared_ptr<deploy::YoloV8> fp32_model = GetOrLoadYoloV8();
+  const std::shared_ptr<deploy::YoloV8> fp16_model = GetOrLoadYoloV8Fp16();
+  if (!fp32_model || !fp16_model) {
+    GTEST_SKIP() << kSkipYoloMessage;
+  }
+  EXPECT_EQ(fp16_model->InputShape(), fp32_model->InputShape());
+  const cv::Mat image = cv::imread(YOLO_TEST_ASSET, cv::IMREAD_COLOR);
+  deploy::ImageInput input;
+  input.image = {image.data,       image.cols, image.rows,
+                 image.channels(), image.step, deploy::PixelFormat::kBGR8};
+  input.source_id = YOLO_TEST_ASSET;
+
+  const std::unique_ptr<deploy::ResultBase> fp32_result =
+      fp32_model->RunFrame(*fp32_model->PrepareFrame(input));
+  const std::unique_ptr<deploy::ResultBase> fp16_result =
+      fp16_model->RunFrame(*fp16_model->PrepareFrame(input));
+  const auto* fp32_typed = dynamic_cast<const deploy::YoloV8Result*>(fp32_result.get());
+  const auto* fp16_typed = dynamic_cast<const deploy::YoloV8Result*>(fp16_result.get());
+  ASSERT_NE(fp32_typed, nullptr);
+  ASSERT_NE(fp16_typed, nullptr);
+  ASSERT_EQ(fp32_typed->detections.size(), 5u);
+  ASSERT_EQ(fp16_typed->detections.size(), 5u);
+  EXPECT_EQ(fp16_typed->class_names.size(), 80u);
+  ExpectCloseDetections(fp32_typed->detections, fp16_typed->detections, 3.0f, 0.03f);
 }
 
 TEST(YoloV8Test, ConstructorRejectsSaveDirThatIsAFile) {

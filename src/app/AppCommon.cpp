@@ -104,7 +104,7 @@ float ParseThreshold(const std::string& text, const std::string& name) {
 }
 
 CommandLine ParseArguments(int argc, char* argv[], int default_img_size,
-                           std::span<const Option> options) {
+                           std::span<const Option> options, std::span<const Flag> flags) {
   CommandLine command_line;
   command_line.img_size = default_img_size;
   std::vector<std::string> positional;
@@ -112,6 +112,11 @@ CommandLine ParseArguments(int argc, char* argv[], int default_img_size,
     const std::string arg = argv[i];
     if (arg.rfind("--", 0) != 0) {
       positional.push_back(arg);
+      continue;
+    }
+    const auto flag = std::ranges::find(flags, arg, &Flag::name);
+    if (flag != flags.end()) {
+      flag->apply();
       continue;
     }
     const auto option = std::ranges::find(options, arg, &Option::name);

@@ -136,7 +136,12 @@ nvinfer1::IOptimizationProfile* MakeFixedProfile(
 }
 
 void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
-                                       const std::vector<std::vector<int64_t>>& input_shapes) {
+                                       const std::vector<std::vector<int64_t>>& input_shapes,
+                                       Precision precision) {
+  if (precision != Precision::kFP32 && precision != Precision::kFP16) {
+    throw std::invalid_argument("ModelDeployImpTensorRT::LoadModel: unsupported precision " +
+                                std::to_string(static_cast<int>(precision)));
+  }
   if (m_engine) {
     return;
   }
@@ -149,8 +154,10 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
         "ModelDeployImpTensorRT::LoadModel: Failed to create TensorRT builder");
   }
 
-  size_t flags =
-      1U << static_cast<uint32_t>(nvinfer1::NetworkDefinitionCreationFlag::kSTRONGLY_TYPED);
+  const size_t flags =
+      precision == Precision::kFP32
+          ? 1U << static_cast<uint32_t>(nvinfer1::NetworkDefinitionCreationFlag::kSTRONGLY_TYPED)
+          : 0;
   std::unique_ptr<nvinfer1::INetworkDefinition> network{builder->createNetworkV2(flags)};
   if (!network) {
     throw std::runtime_error(
@@ -170,6 +177,14 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
         "ModelDeployImpTensorRT::LoadModel: Failed to create TensorRT builder config");
   }
   config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, kWorkspaceBytes);
+  if (precision == Precision::kFP16) {
+// Deprecated in TRT 10.12 in favour of strongly typed FP16 ONNX files, but still the only way
+// to let the builder pick FP16 tactics for an FP32 ONNX while keeping FP32 io tensors.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    config->setFlag(nvinfer1::BuilderFlag::kFP16);
+#pragma GCC diagnostic pop
+  }
   nvinfer1::IOptimizationProfile* profile = MakeFixedProfile(*builder, *network, input_shapes);
   if (config->addOptimizationProfile(profile) < 0) {
     throw std::runtime_error("ModelDeployImpTensorRT::LoadModel: Failed to add profile");
@@ -184,7 +199,7 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
 
   std::shared_ptr<nvinfer1::ICudaEngine> engine{
       m_runtime->deserializeCudaEngine(serialized->data(), serialized->size())};
-  SetEngine(std::move(engine), "LoadModel: " + model_path);
+  SetEngine(std::move(engine), "LoadModel: " + model_path + " [" + ToString(precision) + "]");
 }
 
 std::vector<TensorInfo> ModelDeployImpTensorRT::InputInfos() const {

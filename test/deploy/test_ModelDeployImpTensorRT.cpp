@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -27,6 +28,7 @@ constexpr int kWorkers = 8;
 constexpr size_t kQueueCap = 16;
 constexpr int kTargetH = 224;
 constexpr int kTargetW = 224;
+constexpr float kFp16LogitTolerance = 0.25f;
 const std::vector<std::vector<int64_t>> kInputShapes = {{1, 3, kTargetH, kTargetW}};
 const char* const kSkipMessage =
     "set CVMODELDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
@@ -280,6 +282,50 @@ TEST(ModelDeployImpTensorRTTest, LoadModelRejectsWrongShapeSpec) {
   for (const auto& spec : kWrongSpecs) {
     EXPECT_THROW(model.LoadModel(model_path, spec), std::runtime_error);
   }
+}
+
+TEST(ModelDeployImpTensorRTTest, LoadModelRejectsUnsupportedPrecisionEvenWhenLoaded) {
+  const char* model_path = GetModelPath();
+  if (model_path == nullptr) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+  deploy::ModelDeploy model;
+  EXPECT_THROW((void)model.LoadModel(model_path, kInputShapes, static_cast<deploy::Precision>(3)),
+               std::invalid_argument);
+  ASSERT_NO_THROW(model.LoadModel(model_path, kInputShapes));
+  EXPECT_THROW((void)model.LoadModel(model_path, kInputShapes, static_cast<deploy::Precision>(-1)),
+               std::invalid_argument);
+}
+
+TEST(ModelDeployImpTensorRTTest, LoadModelFp16KeepsFloatIoAndStaysCloseToFp32) {
+  const char* model_path = GetModelPath();
+  if (model_path == nullptr) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+  deploy::ModelDeploy fp32_model;
+  fp32_model.LoadModel(model_path, kInputShapes);
+  deploy::ModelDeploy fp16_model;
+  fp16_model.LoadModel(model_path, kInputShapes, deploy::Precision::kFP16);
+  for (const deploy::ModelDeploy* model : {&fp32_model, &fp16_model}) {
+    EXPECT_EQ(model->InputInfos().front().dtype, deploy::DType::kF32);
+    EXPECT_EQ(model->OutputInfos().front().dtype, deploy::DType::kF32);
+    EXPECT_EQ(model->InputInfos().front().shape, kInputShapes.front());
+  }
+
+  const std::vector<float> blob = LoadImageBlob(fp32_model);
+  const std::vector<int64_t> shape = ImageInput(fp32_model).shape;
+  const std::vector<float> logits32 = InferFloat(fp32_model, blob, shape);
+  const std::vector<float> logits16 = InferFloat(fp16_model, blob, shape);
+  ExpectValidPrediction(logits16, "fp16");
+  ASSERT_EQ(logits32.size(), logits16.size());
+  EXPECT_EQ(Top1Index(logits16), Top1Index(logits32));
+  float max_abs_diff = 0.0f;
+  for (size_t i = 0; i < logits32.size(); ++i) {
+    max_abs_diff = std::max(max_abs_diff, std::abs(logits32[i] - logits16[i]));
+  }
+  std::cout << "fp16 vs fp32 logits: max abs diff " << max_abs_diff << std::endl;
+  EXPECT_LT(max_abs_diff, kFp16LogitTolerance);
+  ExpectNear(InferFloat(fp16_model, blob, shape), logits16);
 }
 
 TEST(ModelDeployImpTensorRTTest, InputInfosMatchEngineInput) {

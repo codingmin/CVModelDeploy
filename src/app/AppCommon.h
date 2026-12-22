@@ -28,6 +28,11 @@ struct Option {
   std::function<void(const std::string& value)> apply;
 };
 
+struct Flag {
+  std::string name;
+  std::function<void()> apply;
+};
+
 struct BatchStats {
   size_t submitted = 0;
   size_t done = 0;
@@ -38,7 +43,7 @@ bool HelpRequested(int argc, char* argv[]);
 int ParseInt(const std::string& text, const std::string& name);
 float ParseThreshold(const std::string& text, const std::string& name);
 CommandLine ParseArguments(int argc, char* argv[], int default_img_size,
-                           std::span<const Option> options);
+                           std::span<const Option> options, std::span<const Flag> flags = {});
 std::unique_ptr<deploy::ResultBase> RunSingle(deploy::IModel& model, const std::string& path);
 BatchStats RunBatch(deploy::IModel& model, const std::vector<std::string>& paths,
                     std::vector<std::unique_ptr<deploy::ResultBase>>& results,

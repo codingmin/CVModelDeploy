@@ -19,6 +19,16 @@ std::string CatchRuntimeError(Action&& action) {
   return {};
 }
 
+template <class Action>
+std::string CatchInvalidArgument(Action&& action) {
+  try {
+    action();
+  } catch (const std::invalid_argument& e) {
+    return e.what();
+  }
+  return {};
+}
+
 TEST(ModelDeployTest, InferenceBeforeLoadModelThrows) {
   deploy::ModelDeploy model;
   const std::string message =
@@ -36,6 +46,19 @@ TEST(ModelDeployTest, OutputInfosBeforeLoadModelThrows) {
   deploy::ModelDeploy model;
   const std::string message = CatchRuntimeError([&] { (void)model.OutputInfos(); });
   EXPECT_NE(message.find("engine is not built yet"), std::string::npos);
+}
+
+TEST(ModelDeployTest, LoadModelRejectsUnsupportedPrecisionBeforeLoading) {
+  deploy::ModelDeploy model;
+  const std::string message = CatchInvalidArgument(
+      [&] { (void)model.LoadModel("/nonexistent/x.onnx", {}, static_cast<deploy::Precision>(7)); });
+  EXPECT_EQ(message, "ModelDeployImpTensorRT::LoadModel: unsupported precision 7");
+}
+
+TEST(ModelDeployTest, PrecisionToString) {
+  EXPECT_EQ(deploy::ToString(deploy::Precision::kFP32), "fp32");
+  EXPECT_EQ(deploy::ToString(deploy::Precision::kFP16), "fp16");
+  EXPECT_EQ(deploy::ToString(static_cast<deploy::Precision>(9)), "unknown");
 }
 
 }

@@ -10,6 +10,19 @@
 
 namespace deploy {
 
+enum class Precision { kFP32, kFP16 };
+
+inline std::string ToString(Precision precision) {
+  switch (precision) {
+    case Precision::kFP32:
+      return "fp32";
+    case Precision::kFP16:
+      return "fp16";
+    default:
+      return "unknown";
+  }
+}
+
 class ModelDeployImpBase;
 
 class ModelDeploy {
@@ -23,7 +36,8 @@ class ModelDeploy {
   ModelDeploy& operator=(ModelDeploy&&) = delete;
 
   void LoadModel(const std::string& model_path,
-                 const std::vector<std::vector<int64_t>>& input_shapes = {});
+                 const std::vector<std::vector<int64_t>>& input_shapes = {},
+                 Precision precision = Precision::kFP32);
   std::vector<TensorInfo> InputInfos() const;
   std::vector<TensorInfo> OutputInfos() const;
   std::vector<Tensor> Inference(std::vector<TensorView> inputs);

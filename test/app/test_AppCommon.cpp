@@ -244,6 +244,21 @@ TEST(AppCommonTest, ParseArgumentsAppliesARepeatedExtraOptionInOrder) {
   EXPECT_EQ(seen, (std::vector<std::string>{"0.5", "0.3"}));
 }
 
+TEST(AppCommonTest, ParseArgumentsAppliesValuelessFlagsAnywhere) {
+  int calls = 0;
+  const app::Flag flags[] = {{"--fp16", [&calls] { ++calls; }}};
+  Args args{"prog", "--fp16", "model.onnx", "a.jpg", "--fp16"};
+  const app::CommandLine command_line =
+      app::ParseArguments(args.argc(), args.argv.data(), 640, {}, flags);
+  EXPECT_EQ(calls, 2);
+  EXPECT_EQ(command_line.model_path, "model.onnx");
+  EXPECT_EQ(command_line.image_paths, (std::vector<std::string>{"a.jpg"}));
+  EXPECT_EQ(command_line.img_size, 640);
+
+  Args unknown{"prog", "model.onnx", "--fp16"};
+  EXPECT_EQ(ParseError(unknown), "unknown option: --fp16");
+}
+
 TEST(AppCommonTest, ParseIntAcceptsOneAndRejectsTheRest) {
   EXPECT_EQ(app::ParseInt("1", "--imgsz"), 1);
   EXPECT_EQ(app::ParseInt("640", "--imgsz"), 640);

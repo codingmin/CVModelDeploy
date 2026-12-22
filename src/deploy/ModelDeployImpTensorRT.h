@@ -26,7 +26,8 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
   ModelDeployImpTensorRT& operator=(ModelDeployImpTensorRT&&) = delete;
 
   void LoadModel(const std::string& model_path,
-                 const std::vector<std::vector<int64_t>>& input_shapes) override;
+                 const std::vector<std::vector<int64_t>>& input_shapes,
+                 Precision precision) override;
   std::vector<TensorInfo> InputInfos() const override;
   std::vector<TensorInfo> OutputInfos() const override;
   std::vector<Tensor> Inference(std::vector<TensorView> inputs) override;
