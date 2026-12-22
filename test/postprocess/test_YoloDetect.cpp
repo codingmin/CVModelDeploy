@@ -198,6 +198,46 @@ TEST(YoloDetectTest, DecodeBreaksAScoreTieByClassThenAnchorOrder) {
   EXPECT_FLOAT_EQ(detections[1].x1, 0.0f);
 }
 
+TEST(YoloDetectTest, DecodeFindsTheBestClassAmongManyRowsAndTiesToTheLowest) {
+  std::vector<float> output = MakeOutput(80, 8400);
+  std::vector<float> tied(80, 0.0f);
+  tied[3] = 0.4f;
+  tied[5] = 0.4f;
+  tied[7] = 0.4f;
+  AddObject(output, 8400, 0, tied, 10, 10, 50, 50);
+  std::vector<float> late(80, 0.0f);
+  late[0] = 0.3f;
+  late[79] = 0.9f;
+  AddObject(output, 8400, 8399, late, 100, 100, 200, 200);
+  std::vector<float> first(80, 0.0f);
+  first[0] = 0.3f;
+  first[40] = 0.2f;
+  AddObject(output, 8400, 4000, first, 300, 300, 400, 400);
+  const std::vector<deploy::Detection> detections = Decode(output, 80);
+  ASSERT_EQ(detections.size(), 3u);
+  EXPECT_EQ(detections[0].class_index, 79);
+  EXPECT_FLOAT_EQ(detections[0].score, 0.9f);
+  EXPECT_FLOAT_EQ(detections[0].x1, 100.0f);
+  EXPECT_EQ(detections[1].class_index, 3);
+  EXPECT_FLOAT_EQ(detections[1].score, 0.4f);
+  EXPECT_FLOAT_EQ(detections[1].x1, 10.0f);
+  EXPECT_EQ(detections[2].class_index, 0);
+  EXPECT_FLOAT_EQ(detections[2].score, 0.3f);
+  EXPECT_FLOAT_EQ(detections[2].x1, 300.0f);
+}
+
+TEST(YoloDetectTest, DecodeHandlesASingleClassOutput) {
+  std::vector<float> output = MakeOutput(1, 2);
+  AddObject(output, 2, 0, {0.5f}, 0, 0, 100, 100);
+  AddObject(output, 2, 1, {0.9f}, 50, 50, 60, 60);
+  const std::vector<deploy::Detection> detections = Decode(output, 1);
+  ASSERT_EQ(detections.size(), 2u);
+  EXPECT_EQ(detections[0].class_index, 0);
+  EXPECT_FLOAT_EQ(detections[0].score, 0.9f);
+  EXPECT_EQ(detections[1].class_index, 0);
+  EXPECT_FLOAT_EQ(detections[1].score, 0.5f);
+}
+
 TEST(YoloDetectTest, DecodeMapsBoxesBackToTheOriginalImage) {
   std::vector<float> output = MakeOutput(1, 2);
   AddObject(output, 2, 0, {0.9f}, 100, 40, 300, 140);

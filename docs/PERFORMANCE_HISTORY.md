@@ -1,5 +1,5 @@
 
-整个推理过程做过四个优化，按时间顺序是：固定输入shape、warmup、多线程读取解码、FP16 推理。
+整个推理过程做过五个优化，按时间顺序是：固定输入shape、warmup、多线程读取解码、FP16 推理、Decode argmax 改 class-major。
 
 | 优化 | 提交 | 解决的问题 | 效果 |
 |---|---|---|---|
@@ -7,6 +7,7 @@
 | 2、warmup | [c3bfe14](https://github.com/codingmin/CVModelDeploy/commit/c3bfe14a8ce5cd071d5701b6e916086fa1fb5a93)（2026-11-08） | 前几次推理明显偏慢 | 第一次推理约50ms的一次性开销移到LoadModel里 |
 | 3、多线程读取解码 | [9fda5dc](https://github.com/codingmin/CVModelDeploy/commit/9fda5dc989273af2eb57640b0987e9b19e22d317)（2026-11-27） | 单线程imread解码成为批量推理的瓶颈 | 32张图片约202ms降到约61~75ms |
 | 4、FP16 推理（opt-in） | perf-yolov8 分支，2026-12-22 | GPU 以 FP32/TF32 跑，Tensor Core 利用率 4.8%，kernel 受带宽和延迟限制 | 单张 inference 阶段 2.64 ms -> 1.77 ms（-31%），整帧 5.05 ms -> 4.17 ms（-16%）；检测框与 FP32 的差：归一化中心 ≤ 0.008、分数 ≤ 0.02，coco128 mAP50 持平（0.594 vs 0.595） |
+| 5、Decode argmax 改 class-major | perf-yolov8 分支，2026-12-22 | 每个 anchor 跨 80 行取最大分数，相邻读取相隔 33.6 KB，672k 次访问几乎全部缓存未命中 | decode 阶段 1.65 ms -> 0.25 ms（min，-85%），FP16 整帧 4.17 ms -> 2.95 ms（-29%）；对同一输出张量检测结果逐位相同 |
 
 前三个优化有先后依赖：先让GPU算得快（优化1），再处理第一次推理慢（优化2）；GPU侧快了约50倍之后，CPU侧读图解码才暴露成新的瓶颈（优化3）。优化4起是 YOLOv8 在 Nsight 分析（[分析文档](/home/dai/Desktop/dai/docs/AI/CVModelDeploy-YOLOv8-Nsight瓶颈分析与优化方案-2026-12-21.md)）基础上按瓶颈逐项做的，下面逐项记录原理和实测。
 
@@ -51,3 +52,24 @@ resize / toBlob / decode 不变（decode 1.65 已经成为最大的单项，下�
 精度：coco128 上 FP16 与 FP32 用同一套 `--save-txt` 输出逐框对比（`compare_yolo.py`，conf 0.25）：648 vs 650 框，646 匹配，漏 2 / 多 4 全是分数在 0.251~0.254 的阈值边界框；匹配框最小 IoU 0.907，归一化中心漂移最大 0.0078 / 均值 0.00016，分数漂移最大 0.018 / 均值 0.0014（FP32 对 Ultralytics 的抖动是 0.0043 / 0.00006 和 0.007 / 0.0006，FP16 大约是它的 3 倍，均值远小于最大值，仍是随机抖动不是系统偏移）。mAP50（conf 0.001，真值）：FP32 0.594，FP16 0.595；conf 0.25 时 0.480 vs 0.483。ResNet50 的 logits 在 fishOne.jpg 上 FP16 对 FP32 最大逐项差 0.046，top-1 相同。
 
 代价：FP16 engine 的构建时间明显变长（本机 yolov8n 约 150 s，FP32 约 40 s，builder 要在 FP16 / FP32 tactic 里逐层挑选），这是后面做 engine 缓存（优化 7）的直接原因；默认保持 FP32，`--fp16` 显式开启。
+
+### 5、Decode argmax 改 class-major
+
+问题：`output0` [1, 84, 8400] 是 class-major 布局，每个类别一行 8400 个分数。原来的 `SelectCandidates` 按 anchor 遍历，对每个 anchor 跨 80 行找最大分数：相邻两次读取相隔 8400 x 4 B = 33.6 KB，一个 anchor 的 80 次读取落在 80 条不同的缓存行上，8400 x 80 = 672k 次访问几乎全部 L1 / L2 未命中（分数矩阵 2.7 MB 超过 L2，命中 L3 也要十几 ns）。decode 的 1.65 ms 里绝大部分是访存等待，不是计算，所以换更快的方式遍历同一块内存就能拿到收益。
+
+原理：改成按 class 遍历：每一行 8400 个分数顺序读，硬件预取有效；对每个 anchor 维护 `best_scores` / `best_classes` 两个 8400 长度的数组，用严格大于才替换。总比较次数不变（672k），访存从 672k 次随机访问变成 80 条顺序流。tie 语义与原来一致：class 仍按 0..79 顺序处理，分数相同取最小的 class；候选仍按 anchor 顺序输出，后面的 `stable_sort` 结果相同，所以对同一个输出张量检测结果逐位相同，`Decode` 的接口和行为都没变。
+
+验证：新旧实现对 40 组随机 + 对抗输出（每组 8400 anchor x 80 类，含 2000 对完全相等的分数、500 个阈值边界值 0.25）用 `%a` 十六进制浮点打印逐字节比较，12000 个检测框完全一致。单测新增 `DecodeFindsTheBestClassAmongManyRowsAndTiesToTheLowest`（最高分在第 79 行、多类并列取最小下标）、`DecodeHandlesASingleClassOutput`（只有 1 类时 class 循环为空）。
+
+实测（ms/iter，FP16 档；优化 4 之后的各档沿用上一步记录的 min / median，decode 当时只记了单值）：
+
+| 档 | 优化 4 之后 | 优化 5 之后 | 变化 |
+|---|---|---|---|
+| stage：decode | 1.65 | 0.25 / 0.35 | -1.40，-85% |
+| stage：整帧 | 4.17 / 4.29 | 2.95 / 3.01 | -1.22，-29% |
+| model：RunFrame | 3.38 / 3.42 | 2.15 / 2.24 | -1.23，-36% |
+| model：整帧 | 4.17 / 4.20 | 2.84 / 2.98 | -1.33，-32% |
+
+FP32 档同比例：stage 整帧 5.05 -> 4.18，model 整帧 4.97 -> 4.13（decode 同样 0.25 / 0.38）。decode 现在是四个阶段里最小的一项（0.25 ms，和 resize 一个量级），剩下的整帧时间里 inference 约 1.9 ms（含 H2D / D2H 拷贝）、toBlob 0.44 ms、resize 0.30 ms；这一轮测的 inference 比上一轮慢 0.15~0.35 ms（FP16 1.92 vs 1.77，FP32 3.00 vs 2.64），是桌面占用 GPU 的抖动，和 decode 改动无关。
+
+精度：coco128 上用同一套 `--save-txt` 导出，与优化 4 之后的 FP32 导出相比：649 vs 648 框，648 匹配，漏的 1 个是 conf 0.266 的阈值边界框；中心漂移最大 0.00075 / 均值 0.000009，分数漂移最大 0.001 / 均值 0.0001，mAP50 0.480 vs 0.480。这点差异不来自 decode（同一张量逐位相同），而是每次运行都从 onnx 重新构建 engine，TensorRT 的 tactic 选择基于计时、两次构建出的 kernel 不完全一样，输出本身在 1e-4 量级抖动；这也是后面做 engine 缓存（优化 7）的原因之一，缓存后同一份 engine 的结果可以逐位复现。

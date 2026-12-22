@@ -38,25 +38,28 @@ std::vector<Detection> SelectCandidates(const std::vector<float>& output, int nu
                                         int num_anchors, float conf_threshold) {
   const float* boxes = output.data();
   const float* scores = output.data() + static_cast<size_t>(YoloDetect::kBoxRows) * num_anchors;
-  std::vector<Detection> candidates;
-  for (int anchor = 0; anchor < num_anchors; ++anchor) {
-    int best_class = 0;
-    float best_score = scores[anchor];
-    for (int class_index = 1; class_index < num_classes; ++class_index) {
-      const float score = scores[static_cast<size_t>(class_index) * num_anchors + anchor];
-      if (score > best_score) {
-        best_score = score;
-        best_class = class_index;
+  std::vector<float> best_scores(scores, scores + num_anchors);
+  std::vector<int> best_classes(static_cast<size_t>(num_anchors), 0);
+  for (int class_index = 1; class_index < num_classes; ++class_index) {
+    const float* row = scores + static_cast<size_t>(class_index) * num_anchors;
+    for (int anchor = 0; anchor < num_anchors; ++anchor) {
+      if (row[anchor] > best_scores[anchor]) {
+        best_scores[anchor] = row[anchor];
+        best_classes[anchor] = class_index;
       }
     }
-    if (best_score <= conf_threshold) {
+  }
+  std::vector<Detection> candidates;
+  for (int anchor = 0; anchor < num_anchors; ++anchor) {
+    if (best_scores[anchor] <= conf_threshold) {
       continue;
     }
     const float cx = boxes[anchor];
     const float cy = boxes[num_anchors + anchor];
     const float w = boxes[2 * static_cast<size_t>(num_anchors) + anchor];
     const float h = boxes[3 * static_cast<size_t>(num_anchors) + anchor];
-    candidates.push_back({cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, best_score, best_class});
+    candidates.push_back({cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, best_scores[anchor],
+                          best_classes[anchor]});
   }
   return candidates;
 }
