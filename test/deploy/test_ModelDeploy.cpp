@@ -77,6 +77,12 @@ TEST(ModelDeployTest, LoadModelRejectsUnsupportedOptimizationLevelBeforeLoading)
   }
 }
 
+TEST(ModelDeployTest, UsingCudaGraphIsFalseBeforeLoadModel) {
+  deploy::ModelDeploy model;
+  EXPECT_FALSE(model.LoadedFromCache());
+  EXPECT_FALSE(model.UsingCudaGraph());
+}
+
 TEST(ModelDeployTest, PrecisionToString) {
   EXPECT_EQ(deploy::ToString(deploy::Precision::kFP32), "fp32");
   EXPECT_EQ(deploy::ToString(deploy::Precision::kFP16), "fp16");

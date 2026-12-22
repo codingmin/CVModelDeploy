@@ -65,7 +65,7 @@ YoloV8::YoloV8(const std::string& model_path, YoloV8Config config) : m_config(st
   ValidateSaveDir(m_config.save_dir);
   ValidateSaveDir(m_config.save_txt_dir, "save_txt_dir");
   m_model.LoadModel(model_path, {{1, kChannelNum, m_config.img_size, m_config.img_size}},
-                    m_config.engine);
+                    m_config.engine, m_config.runtime);
   const TensorInfo input = RequireImageInput(m_model);
   const std::vector<TensorInfo> output_infos = m_model.OutputInfos();
   const std::vector<int64_t>& shape = output_infos.front().shape;

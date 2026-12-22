@@ -27,10 +27,11 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
 
   void LoadModel(const std::string& model_path,
                  const std::vector<std::vector<int64_t>>& input_shapes,
-                 const EngineOptions& options) override;
+                 const EngineOptions& options, const RuntimeOptions& runtime) override;
   std::vector<TensorInfo> InputInfos() const override;
   std::vector<TensorInfo> OutputInfos() const override;
   bool LoadedFromCache() const override { return m_loaded_from_cache; }
+  bool UsingCudaGraph() const override { return m_graph_exec != nullptr; }
   std::vector<Tensor> Inference(std::vector<TensorView> inputs) override;
   std::vector<TensorView> InferViews(std::vector<TensorView> inputs) override;
 
@@ -49,6 +50,8 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
   static void ReleaseBindings(std::vector<Binding>& bindings);
   void RequireLoaded(const std::string& context) const;
   void Enqueue(std::vector<TensorView>& inputs, const std::string& context);
+  void SubmitEager();
+  bool CaptureCudaGraph();
   void Warmup();
 
   std::shared_ptr<nvinfer1::ILogger> m_logger = std::make_shared<MyLogger>();
@@ -57,6 +60,7 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
   std::unique_ptr<nvinfer1::IExecutionContext> m_context;
   int m_device_id = -1;
   cudaStream_t m_stream = nullptr;
+  cudaGraphExec_t m_graph_exec = nullptr;
   std::vector<Binding> m_inputs;
   std::vector<Binding> m_outputs;
   bool m_loaded_from_cache = false;

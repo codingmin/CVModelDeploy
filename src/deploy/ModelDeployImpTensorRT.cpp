@@ -172,7 +172,8 @@ EngineCacheKey MakeCacheKey(const std::string& model_path,
 
 void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
                                        const std::vector<std::vector<int64_t>>& input_shapes,
-                                       const EngineOptions& options) {
+                                       const EngineOptions& options,
+                                       const RuntimeOptions& runtime) {
   const Precision precision = options.precision;
   if (precision != Precision::kFP32 && precision != Precision::kFP16) {
     throw std::invalid_argument("ModelDeployImpTensorRT::LoadModel: unsupported precision " +
@@ -201,6 +202,9 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
     if (cache->Load(bytes, source)) {
       if (SetEngineFromBytes(bytes, "LoadModel: engine cache " + source.string())) {
         m_loaded_from_cache = true;
+        if (runtime.cuda_graph) {
+          CaptureCudaGraph();
+        }
         return;
       }
       std::cout << "[ModelDeployImpTensorRT] engine cache " << source
@@ -261,6 +265,9 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
   std::shared_ptr<nvinfer1::ICudaEngine> engine{
       m_runtime->deserializeCudaEngine(serialized->data(), serialized->size())};
   SetEngine(std::move(engine), "LoadModel: " + model_path + " [" + ToString(precision) + "]");
+  if (runtime.cuda_graph) {
+    CaptureCudaGraph();
+  }
   if (cache) {
     const std::filesystem::path stored = cache->Store(serialized->data(), serialized->size());
     if (!stored.empty()) {
@@ -307,6 +314,9 @@ std::vector<TensorInfo> ModelDeployImpTensorRT::OutputInfos() const {
 }
 
 ModelDeployImpTensorRT::~ModelDeployImpTensorRT() {
+  if (m_graph_exec) {
+    cudaGraphExecDestroy(m_graph_exec);
+  }
   ReleaseBindings(m_inputs);
   ReleaseBindings(m_outputs);
   if (m_stream) {
@@ -451,18 +461,64 @@ void ModelDeployImpTensorRT::Enqueue(std::vector<TensorView>& inputs, const std:
     if (inputs[i].data != binding.host) {
       std::memcpy(binding.host, inputs[i].data, bytes);
     }
+  }
+  if (m_graph_exec) {
+    CVMODELDEPLOY_CUDA_CHECK(cudaGraphLaunch(m_graph_exec, m_stream));
+  } else {
+    SubmitEager();
+  }
+  CVMODELDEPLOY_CUDA_CHECK(cudaStreamSynchronize(m_stream));
+}
+
+void ModelDeployImpTensorRT::SubmitEager() {
+  for (const Binding& binding : m_inputs) {
+    const size_t bytes = binding.count * SizeOf(binding.info.dtype);
     CVMODELDEPLOY_CUDA_CHECK(
         cudaMemcpyAsync(binding.device, binding.host, bytes, cudaMemcpyHostToDevice, m_stream));
   }
   if (!m_context->enqueueV3(m_stream)) {
-    throw std::runtime_error("ModelDeployImpTensorRT::" + context + ": enqueueV3 failed");
+    throw std::runtime_error("ModelDeployImpTensorRT: enqueueV3 failed");
   }
   for (const Binding& binding : m_outputs) {
     const size_t bytes = binding.count * SizeOf(binding.info.dtype);
     CVMODELDEPLOY_CUDA_CHECK(
         cudaMemcpyAsync(binding.host, binding.device, bytes, cudaMemcpyDeviceToHost, m_stream));
   }
-  CVMODELDEPLOY_CUDA_CHECK(cudaStreamSynchronize(m_stream));
+}
+
+bool ModelDeployImpTensorRT::CaptureCudaGraph() {
+  const cudaError_t begin = cudaStreamBeginCapture(m_stream, cudaStreamCaptureModeThreadLocal);
+  if (begin != cudaSuccess) {
+    (void)cudaGetLastError();
+    std::cout << "[ModelDeployImpTensorRT] CUDA graph capture failed (" << cudaGetErrorString(begin)
+              << "), using enqueueV3" << std::endl;
+    return false;
+  }
+  bool captured = true;
+  std::string reason;
+  try {
+    SubmitEager();
+  } catch (const std::exception& e) {
+    captured = false;
+    reason = e.what();
+  }
+  cudaGraph_t graph = nullptr;
+  const cudaError_t end = cudaStreamEndCapture(m_stream, &graph);
+  if (!captured || end != cudaSuccess) {
+    if (graph != nullptr) {
+      cudaGraphDestroy(graph);
+    }
+    (void)cudaGetLastError();
+    std::cout << "[ModelDeployImpTensorRT] CUDA graph capture failed ("
+              << (captured ? cudaGetErrorString(end) : reason) << "), using enqueueV3" << std::endl;
+    return false;
+  }
+  cudaGraphExec_t exec = nullptr;
+  CVMODELDEPLOY_CUDA_CHECK(cudaGraphInstantiate(&exec, graph, 0));
+  cudaGraphDestroy(graph);
+  m_graph_exec = exec;
+  std::cout << "[ModelDeployImpTensorRT] inference runs as a captured CUDA graph" << std::endl;
+  return true;
 }
 
 std::vector<Tensor> ModelDeployImpTensorRT::Inference(std::vector<TensorView> inputs) {

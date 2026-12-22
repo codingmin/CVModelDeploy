@@ -1,5 +1,5 @@
 
-整个推理过程做过八个优化，按时间顺序是：固定输入shape、warmup、多线程读取解码、FP16 推理、Decode argmax 改 class-major、输出零拷贝、engine 缓存、builder 优化等级可配。
+整个推理过程做过九个优化，按时间顺序是：固定输入shape、warmup、多线程读取解码、FP16 推理、Decode argmax 改 class-major、输出零拷贝、engine 缓存、builder 优化等级可配、CUDA Graph。
 
 | 优化 | 提交 | 解决的问题 | 效果 |
 |---|---|---|---|
@@ -11,6 +11,7 @@
 | 6、输出零拷贝（InferViews） | perf-yolov8 分支，2026-12-22 | 输出在 CPU 侧拷 2 次、每次迭代新分配 2 块 2.8 MB 缓冲 | inference 阶段 -0.23 ms（同一时间窗 A/B），FP16 整帧 2.84 ms -> 2.53 ms（-11%）；结果不变 |
 | 7、engine 缓存 | perf-yolov8 分支，2026-12-22 | 每次启动都从 onnx 构建 engine：yolov8n FP32 40 s、FP16 154 s | `YoloV8Detect` 启动 40.2 s -> 0.45 s（FP32）、154.1 s -> 0.34 s（FP16）；每帧耗时不变 |
 | 8、builder 优化等级可配 | perf-yolov8 分支，2026-12-22 | builder 默认等级 3 按 启发式 选 tactic，不一定是更快的 kernel（trtexec 实测 opt5 GPU 时间 -7%） | FP16 inference 阶段 1.78 -> 1.60 ms（min，-10%），整帧 2.82 -> 2.65 ms（median，-6%）；FP32 没有收益；默认仍为 3，`--opt-level 5` 按需打开 |
+| 9、CUDA Graph | perf-yolov8 分支，2026-12-22 | 177 个 kernel 逐个 launch，CPU launch 开销和 kernel 间空转约 0.12~0.16 ms | FP16 inference 阶段 1.63 -> 1.47 ms（min，-10%），整帧 2.65 -> 2.50（-5.5%）；FP32 整帧 -3.5%；结果与 enqueueV3 逐位相同 |
 
 前三个优化有先后依赖：先让GPU算得快（优化1），再处理第一次推理慢（优化2）；GPU侧快了约50倍之后，CPU侧读图解码才暴露成新的瓶颈（优化3）。优化4起是 YOLOv8 在 Nsight 分析（[分析文档](/home/dai/Desktop/dai/docs/AI/CVModelDeploy-YOLOv8-Nsight瓶颈分析与优化方案-2026-12-21.md)）基础上按瓶颈逐项做的，下面逐项记录原理和实测。
 
@@ -170,3 +171,28 @@ decode 在 pinned 内存上直接读（0.29）和读 `vector`（0.26）差 0.03 
 | FP32 model：整帧（7 轮） | 3.69 / 3.83 | 3.93 / 3.95 | +0.24，+6% |
 
 FP16 下收益与 trtexec 的数字一致；FP32（TF32 强类型建网）没有收益，交替测量里等级 5 稳定慢 3~6%。builder 是按构建时的实测耗时选 tactic 的，搜索范围大不等于选得更好，GPU 被桌面占用时构建期的计时噪声很大。所以默认等级保持 3，只在 FP16 且目标机器上实测有收益时打开 `--fp16 --opt-level 5`；换机器后缓存键不同，会重新构建一次，收益要在那台机器上重新测。
+
+### 9、CUDA Graph
+
+问题：每帧 `enqueueV3` 逐个提交 177 个 kernel，加 H2D / D2H 两次拷贝。nsys 里 kernel 之间有 258 μs 的空转，CPU 侧 launch 开销在单帧尺度上也不可忽略；分析文档 5.1 节 trtexec 实测 FP16 下开 CUDA Graph 再省约 0.1 ms。
+
+原理：输入输出都是加载时分配好的固定缓冲（pinned host + device），一帧的 GPU 工作与上一帧完全同构，可以在 warmup 后用 `cudaStreamBeginCapture` 把 `cudaMemcpyAsync(H2D)`、`enqueueV3`、`cudaMemcpyAsync(D2H)` 捕获成一个 graph，之后每帧只调一次 `cudaGraphLaunch`：驱动一次性提交整张图，CPU launch 开销和 kernel 间空转都消失。graph 里的 memcpy 节点每次回放都重新读当前 pinned 缓冲的内容，所以换输入不需要重新捕获；`Enqueue` 的校验和"拷进 pinned 缓冲"仍在 CPU 侧每帧执行。
+
+改动：`RuntimeOptions::cuda_graph`（默认 true），`LoadModel(path, shapes, EngineOptions, RuntimeOptions)`，`YoloV8Config::runtime` / `ResNet50Config::runtime` 透传，`YoloV8Detect --no-cuda-graph`；`ModelDeploy::UsingCudaGraph()` 报告当前是否在回放 graph。捕获用 `cudaStreamCaptureModeThreadLocal`，只限制捕获线程，流水线里其他线程的推理不受影响。捕获或实例化失败（engine 含运行时分配、数据依赖的 shape 等 TensorRT 不支持捕获的情况）打印一行提示后退回逐帧 `enqueueV3`，不影响结果。析构先销毁 graph exec，再释放缓冲和 stream。
+
+验证：真机 `CudaGraphReplaysNewInputsAndMatchesEagerOutputs`（同一个 engine 文件开 / 关 graph 各加载一次，同一张图输出逐位相同；全零输入两边也逐位相同且与图片输入不同，证明回放读到的是新输入；同一输入再次回放结果不变；`InferViews` 同样走 graph；输入校验照常抛异常），门面 `UsingCudaGraphIsFalseBeforeLoadModel`，YOLO / ResNet 配置默认值；全部真机用例在 graph 开启下通过（22 次捕获全部成功，ResNet50 82 个 kernel + 13 个 memset 节点，yolov8n 177 个）。
+
+实测（ms/iter，min / median，每档 3 轮，同一时间窗内 graph / enqueueV3 交替，builder 等级 3）：
+
+| 档 | enqueueV3 | CUDA Graph | 变化 |
+|---|---|---|---|
+| FP16 stage：inference | 1.63 / 1.64 | 1.47 / 1.53 | -0.16 / -0.11，-10% / -7% |
+| FP16 stage：整帧 | 2.65 / 2.66 | 2.50 / 2.52 | -0.15 / -0.14，-5.5% |
+| FP16 model：RunFrame | 1.90 / 1.93 | 1.78 / 1.78 | -0.12 / -0.15，-7% |
+| FP16 model：整帧 | 2.65 / 2.61 | 2.49 / 2.49 | -0.16 / -0.12，-5% |
+| FP32 stage：inference | 2.42 / 2.42 | 2.30 / 2.35 | -0.12 / -0.07，-3% |
+| FP32 model：整帧 | 3.44 / 3.46 | 3.32 / 3.34 | -0.12 / -0.12，-3.5% |
+
+与等级 5 叠加（FP16，model 模式，3 轮）：等级 5 + enqueueV3 整帧 2.58 / 2.61，等级 5 + graph 2.40 / 2.46，再省 0.14 ms。两档精度下节省的都是 0.12~0.16 ms，与分析文档预估的 launch gap 一致；GPU 纯计算时间不受影响，所以 FP32 整帧的相对收益更小。
+
+过程中踩的坑：第一版在 `cudaStreamEndCapture` 之后先把 graph 销毁再 `cudaGraphInstantiate`，报 `invalid argument`；用独立的 nvcc 小程序（纯 kernel、以及反序列化 ResNet50 engine 后捕获 `enqueueV3`）确认捕获和实例化本身都没问题，才定位到是自己的顺序错误。

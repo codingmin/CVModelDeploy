@@ -22,10 +22,11 @@ class ModelDeployImpBase {
 
   virtual void LoadModel(const std::string& model_path,
                          const std::vector<std::vector<int64_t>>& input_shapes,
-                         const EngineOptions& options) = 0;
+                         const EngineOptions& options, const RuntimeOptions& runtime) = 0;
   virtual std::vector<TensorInfo> InputInfos() const = 0;
   virtual std::vector<TensorInfo> OutputInfos() const = 0;
   virtual bool LoadedFromCache() const = 0;
+  virtual bool UsingCudaGraph() const = 0;
 
   virtual std::vector<Tensor> Inference(std::vector<TensorView> inputs) = 0;
   virtual std::vector<TensorView> InferViews(std::vector<TensorView> inputs) = 0;

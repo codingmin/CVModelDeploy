@@ -16,8 +16,8 @@ ModelDeploy::~ModelDeploy() = default;
 
 void ModelDeploy::LoadModel(const std::string& model_path,
                             const std::vector<std::vector<int64_t>>& input_shapes,
-                            const EngineOptions& options) {
-  m_impl->LoadModel(model_path, input_shapes, options);
+                            const EngineOptions& options, const RuntimeOptions& runtime) {
+  m_impl->LoadModel(model_path, input_shapes, options, runtime);
 }
 
 std::vector<TensorInfo> ModelDeploy::InputInfos() const {
@@ -30,6 +30,10 @@ std::vector<TensorInfo> ModelDeploy::OutputInfos() const {
 
 bool ModelDeploy::LoadedFromCache() const {
   return m_impl->LoadedFromCache();
+}
+
+bool ModelDeploy::UsingCudaGraph() const {
+  return m_impl->UsingCudaGraph();
 }
 
 std::vector<Tensor> ModelDeploy::Inference(std::vector<TensorView> inputs) {

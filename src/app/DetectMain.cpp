@@ -15,6 +15,7 @@ constexpr char kFp16Flag[] = "--fp16";
 constexpr char kNoEngineCacheFlag[] = "--no-engine-cache";
 constexpr char kEngineCacheDirOption[] = "--engine-cache-dir";
 constexpr char kOptLevelOption[] = "--opt-level";
+constexpr char kNoCudaGraphFlag[] = "--no-cuda-graph";
 
 void PrintHelp(const char* program) {
   std::cout
@@ -36,6 +37,8 @@ void PrintHelp(const char* program) {
          "<onnx dir>/.cvmodeldeploy, then ~/.cache/cvmodeldeploy); the file name encodes "
          "onnx hash, precision, shape, GPU, TensorRT version\n"
          "  --no-engine-cache  Always rebuild the engine from ONNX\n"
+         "  --no-cuda-graph  Call enqueueV3 every frame instead of replaying a CUDA graph "
+         "captured after warmup\n"
          "  --opt-level N    TensorRT builder optimization level 0-5 (default 3; 5 searches "
          "more tactics, slower build, cached like any other engine)\n"
          "  --save-dir DIR   Save annotated images to DIR, "
@@ -92,6 +95,7 @@ int main(int argc, char* argv[]) {
     const app::Flag flags[] = {
         {kFp16Flag, [&config] { config.engine.precision = deploy::Precision::kFP16; }},
         {kNoEngineCacheFlag, [&config] { config.engine.engine_cache.enabled = false; }},
+        {kNoCudaGraphFlag, [&config] { config.runtime.cuda_graph = false; }},
     };
     app::CommandLine command_line =
         app::ParseArguments(argc, argv, deploy::YoloV8::kDefaultImgSize, options, flags);
@@ -104,7 +108,8 @@ int main(int argc, char* argv[]) {
     std::cout << "Model: " << command_line.model_path << std::endl;
     std::cout << "Loading engine (" << deploy::ToString(config.engine.precision) << ", builder opt "
               << config.engine.builder_opt_level << ", engine cache "
-              << (config.engine.engine_cache.enabled ? "on" : "off") << ") ..." << std::endl;
+              << (config.engine.engine_cache.enabled ? "on" : "off") << ", cuda graph "
+              << (config.runtime.cuda_graph ? "on" : "off") << ") ..." << std::endl;
     deploy::YoloV8 model(command_line.model_path, config);
     app::RunModel(model, command_line.image_paths);
   } catch (const std::exception& e) {

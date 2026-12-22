@@ -135,6 +135,7 @@ TEST(YoloV8Test, ConfigAndStructsHaveExpectedDefaults) {
   EXPECT_EQ(config.engine.builder_opt_level, 3);
   EXPECT_TRUE(config.engine.engine_cache.enabled);
   EXPECT_TRUE(config.engine.engine_cache.dir.empty());
+  EXPECT_TRUE(config.runtime.cuda_graph);
   EXPECT_TRUE(config.save_dir.empty());
   EXPECT_TRUE(config.save_txt_dir.empty());
 

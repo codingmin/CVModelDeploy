@@ -38,6 +38,10 @@ struct EngineOptions {
   EngineCacheOptions engine_cache;
 };
 
+struct RuntimeOptions {
+  bool cuda_graph = true;
+};
+
 class ModelDeployImpBase;
 
 class ModelDeploy {
@@ -52,10 +56,12 @@ class ModelDeploy {
 
   void LoadModel(const std::string& model_path,
                  const std::vector<std::vector<int64_t>>& input_shapes = {},
-                 const EngineOptions& options = {});
+                 const EngineOptions& options = {}, const RuntimeOptions& runtime = {});
   std::vector<TensorInfo> InputInfos() const;
   std::vector<TensorInfo> OutputInfos() const;
   bool LoadedFromCache() const;
+  // True when the inference is replayed as a captured CUDA graph instead of enqueueV3.
+  bool UsingCudaGraph() const;
   std::vector<Tensor> Inference(std::vector<TensorView> inputs);
   // Output views alias the model's pinned host buffers and stay valid until the next
   // Inference / InferViews call on this object.

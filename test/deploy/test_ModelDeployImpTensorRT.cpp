@@ -428,6 +428,39 @@ TEST(ModelDeployImpTensorRTTest, EngineCacheFallsBackToTheUserCacheDirWhenTheMod
                         "fallback");
 }
 
+TEST(ModelDeployImpTensorRTTest, CudaGraphReplaysNewInputsAndMatchesEagerOutputs) {
+  const char* model_path = GetModelPath();
+  if (model_path == nullptr) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+  const std::filesystem::path dir = TestCacheDir();
+  deploy::ModelDeploy graph_model;
+  graph_model.LoadModel(model_path, kInputShapes, CacheIn(dir));
+  EXPECT_TRUE(graph_model.UsingCudaGraph());
+  deploy::RuntimeOptions eager_runtime;
+  eager_runtime.cuda_graph = false;
+  deploy::ModelDeploy eager_model;
+  eager_model.LoadModel(model_path, kInputShapes, CacheIn(dir), eager_runtime);
+  EXPECT_FALSE(eager_model.UsingCudaGraph());
+  EXPECT_TRUE(eager_model.LoadedFromCache());
+
+  const std::vector<float> blob = LoadImageBlob(graph_model);
+  const std::vector<int64_t>& shape = ImageInput(graph_model).shape;
+  const std::vector<float> zeros(blob.size(), 0.0f);
+  const std::vector<float> graph_image = InferFloat(graph_model, blob, shape);
+  const std::vector<float> eager_image = InferFloat(eager_model, blob, shape);
+  EXPECT_EQ(graph_image, eager_image);
+  const std::vector<float> graph_zeros = InferFloat(graph_model, zeros, shape);
+  EXPECT_EQ(graph_zeros, InferFloat(eager_model, zeros, shape));
+  EXPECT_NE(graph_zeros, graph_image);
+  EXPECT_EQ(InferFloat(graph_model, zeros, shape), graph_zeros);
+  EXPECT_EQ(InferFloat(graph_model, blob, shape), graph_image);
+  ExpectValidPrediction(graph_image, "cuda graph");
+  const std::span<const float> view = InferFloatView(graph_model, blob, shape);
+  EXPECT_TRUE(std::equal(view.begin(), view.end(), graph_image.begin()));
+  EXPECT_THROW((void)graph_model.InferViews({}), std::runtime_error);
+}
+
 TEST(ModelDeployImpTensorRTTest, BuilderOptimizationLevelGetsItsOwnCacheFile) {
   const char* model_path = GetModelPath();
   if (model_path == nullptr) {
