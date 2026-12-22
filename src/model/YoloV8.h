@@ -23,6 +23,7 @@ struct YoloV8Config {
   float iou = 0.7f;
   int max_det = 300;
   Precision precision = Precision::kFP32;
+  EngineCacheOptions engine_cache;
   std::filesystem::path save_dir;
   std::filesystem::path save_txt_dir;
 };

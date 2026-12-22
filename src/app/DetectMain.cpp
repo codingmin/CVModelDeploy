@@ -12,6 +12,8 @@ constexpr char kConfOption[] = "--conf";
 constexpr char kIouOption[] = "--iou";
 constexpr char kSaveTxtOption[] = "--save-txt";
 constexpr char kFp16Flag[] = "--fp16";
+constexpr char kNoEngineCacheFlag[] = "--no-engine-cache";
+constexpr char kEngineCacheDirOption[] = "--engine-cache-dir";
 
 void PrintHelp(const char* program) {
   std::cout
@@ -29,6 +31,10 @@ void PrintHelp(const char* program) {
          "  --iou F          NMS IoU threshold, default 0.7\n"
          "  --fp16           Build the engine with FP16 allowed (input and output stay FP32), "
          "default FP32\n"
+         "  --engine-cache-dir DIR  Load / store the built engine in DIR (default: "
+         "<onnx dir>/.cvmodeldeploy, then ~/.cache/cvmodeldeploy); the file name encodes "
+         "onnx hash, precision, shape, GPU, TensorRT version\n"
+         "  --no-engine-cache  Always rebuild the engine from ONNX\n"
          "  --save-dir DIR   Save annotated images to DIR, "
          "existing files are not overwritten\n"
          "  --save-txt DIR   Save one YOLO label file per image to DIR (class cx cy w h conf, "
@@ -73,9 +79,12 @@ int main(int argc, char* argv[]) {
            config.iou = app::ParseThreshold(value, kIouOption);
          }},
         {kSaveTxtOption, [&config](const std::string& value) { config.save_txt_dir = value; }},
+        {kEngineCacheDirOption,
+         [&config](const std::string& value) { config.engine_cache.dir = value; }},
     };
     const app::Flag flags[] = {
         {kFp16Flag, [&config] { config.precision = deploy::Precision::kFP16; }},
+        {kNoEngineCacheFlag, [&config] { config.engine_cache.enabled = false; }},
     };
     app::CommandLine command_line =
         app::ParseArguments(argc, argv, deploy::YoloV8::kDefaultImgSize, options, flags);
@@ -86,8 +95,8 @@ int main(int argc, char* argv[]) {
     config.save_dir = command_line.save_dir;
 
     std::cout << "Model: " << command_line.model_path << std::endl;
-    std::cout << "Building engine from ONNX (" << deploy::ToString(config.precision) << ") ..."
-              << std::endl;
+    std::cout << "Loading engine (" << deploy::ToString(config.precision) << ", engine cache "
+              << (config.engine_cache.enabled ? "on" : "off") << ") ..." << std::endl;
     deploy::YoloV8 model(command_line.model_path, config);
     app::RunModel(model, command_line.image_paths);
   } catch (const std::exception& e) {

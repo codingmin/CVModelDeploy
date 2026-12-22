@@ -44,6 +44,8 @@ TEST(ResNet50Test, ConfigAndStructsHaveExpectedDefaults) {
   const deploy::ResNet50Config config;
   EXPECT_EQ(config.img_size, deploy::ResNet50::kDefaultImgSize);
   EXPECT_EQ(config.img_size, 224);
+  EXPECT_TRUE(config.engine_cache.enabled);
+  EXPECT_TRUE(config.engine_cache.dir.empty());
   EXPECT_TRUE(config.save_dir.empty());
 
   const deploy::ResNet50Frame frame;
@@ -111,8 +113,8 @@ TEST(ResNet50Test, EndToEndPrepareFrameAndRunFrameClassifyMemoryInputs) {
 
   deploy::IModel& base = *model;
   deploy::ImageInput bgr_input;
-  bgr_input.image = {image.data, image.cols, image.rows, image.channels(), image.step,
-                     deploy::PixelFormat::kBGR8};
+  bgr_input.image = {image.data,       image.cols, image.rows,
+                     image.channels(), image.step, deploy::PixelFormat::kBGR8};
   bgr_input.source_id = TEST_ASSET;
 
   std::unique_ptr<deploy::FrameBase> frame = base.PrepareFrame(bgr_input);
@@ -136,8 +138,8 @@ TEST(ResNet50Test, EndToEndPrepareFrameAndRunFrameClassifyMemoryInputs) {
   cv::Mat rgb;
   cv::cvtColor(image, rgb, cv::COLOR_BGR2RGB);
   deploy::ImageInput rgb_input;
-  rgb_input.image = {rgb.data, rgb.cols, rgb.rows, rgb.channels(), rgb.step,
-                     deploy::PixelFormat::kRGB8};
+  rgb_input.image = {rgb.data,       rgb.cols, rgb.rows,
+                     rgb.channels(), rgb.step, deploy::PixelFormat::kRGB8};
   rgb_input.source_id = "cam0_0001";
   std::unique_ptr<deploy::FrameBase> rgb_frame = base.PrepareFrame(rgb_input);
   const std::unique_ptr<deploy::ResultBase> rgb_result = base.RunFrame(*rgb_frame);
@@ -153,8 +155,8 @@ TEST(ResNet50Test, EndToEndPrepareFrameAndRunFrameClassifyMemoryInputs) {
     std::memcpy(padded.data() + static_cast<size_t>(r) * padded_step, image.ptr(r), row_bytes);
   }
   deploy::ImageInput padded_input;
-  padded_input.image = {padded.data(), image.cols, image.rows, 3, padded_step,
-                        deploy::PixelFormat::kBGR8};
+  padded_input.image = {
+      padded.data(), image.cols, image.rows, 3, padded_step, deploy::PixelFormat::kBGR8};
   std::unique_ptr<deploy::FrameBase> padded_frame = base.PrepareFrame(padded_input);
   const std::unique_ptr<deploy::ResultBase> padded_result = base.RunFrame(*padded_frame);
   auto* typed_padded = dynamic_cast<deploy::ResNet50Result*>(padded_result.get());

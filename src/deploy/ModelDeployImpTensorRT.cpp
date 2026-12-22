@@ -1,10 +1,14 @@
 #include "deploy/ModelDeployImpTensorRT.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -14,12 +18,15 @@
 
 #include "common/CudaCheck.h"
 #include "common/CommonDefine.h"
+#include "common/Sha256.h"
+#include "deploy/EngineCache.h"
 
 namespace deploy {
 
 namespace {
 
 constexpr size_t kWorkspaceBytes = 1ULL << 30;
+constexpr int kBuilderOptimizationLevel = 3;
 
 std::string Describe(const nvinfer1::Dims& dims) {
   return ToString(std::vector<int64_t>(dims.d, dims.d + dims.nbDims));
@@ -131,11 +138,43 @@ nvinfer1::IOptimizationProfile* MakeFixedProfile(
   return profile;
 }
 
+std::string DescribeDevice(int device_id) {
+  cudaDeviceProp props{};
+  CVMODELDEPLOY_CUDA_CHECK(cudaGetDeviceProperties(&props, device_id));
+  const std::string name = props.name;
+  std::string clean;
+  for (char c : name) {
+    clean += std::isalnum(static_cast<unsigned char>(c)) != 0 ? c : '_';
+  }
+  return "sm" + std::to_string(props.major) + std::to_string(props.minor) + "." + clean;
+}
+
+std::string TensorrtVersion() {
+  return std::to_string(NV_TENSORRT_MAJOR) + "." + std::to_string(NV_TENSORRT_MINOR) + "." +
+         std::to_string(NV_TENSORRT_PATCH);
+}
+
+EngineCacheKey MakeCacheKey(const std::string& model_path,
+                            const std::vector<std::vector<int64_t>>& input_shapes,
+                            Precision precision, int device_id) {
+  const std::filesystem::path path(model_path);
+  EngineCacheKey key;
+  key.model_stem = path.stem().string();
+  key.onnx_hash = Sha256FileHex(path);
+  key.precision = precision;
+  key.shapes = input_shapes;
+  key.device = DescribeDevice(device_id);
+  key.tensorrt_version = TensorrtVersion();
+  key.opt_level = kBuilderOptimizationLevel;
+  return key;
+}
+
 }
 
 void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
                                        const std::vector<std::vector<int64_t>>& input_shapes,
-                                       Precision precision) {
+                                       Precision precision,
+                                       const EngineCacheOptions& engine_cache) {
   if (precision != Precision::kFP32 && precision != Precision::kFP16) {
     throw std::invalid_argument("ModelDeployImpTensorRT::LoadModel: unsupported precision " +
                                 std::to_string(static_cast<int>(precision)));
@@ -145,6 +184,23 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
   }
   CVMODELDEPLOY_CUDA_CHECK(cudaGetDevice(&m_device_id));
   CreateRuntime();
+
+  std::optional<EngineCache> cache;
+  if (engine_cache.enabled) {
+    const std::filesystem::path model_dir = std::filesystem::path(model_path).parent_path();
+    cache.emplace(engine_cache, MakeCacheKey(model_path, input_shapes, precision, m_device_id),
+                  model_dir.empty() ? std::filesystem::path(".") : model_dir);
+    std::vector<std::byte> bytes;
+    std::filesystem::path source;
+    if (cache->Load(bytes, source)) {
+      if (SetEngineFromBytes(bytes, "LoadModel: engine cache " + source.string())) {
+        m_loaded_from_cache = true;
+        return;
+      }
+      std::cout << "[ModelDeployImpTensorRT] engine cache " << source
+                << " cannot be deserialized, rebuilding" << std::endl;
+    }
+  }
 
   std::unique_ptr<nvinfer1::IBuilder> builder{nvinfer1::createInferBuilder(*m_logger)};
   if (!builder) {
@@ -198,6 +254,29 @@ void ModelDeployImpTensorRT::LoadModel(const std::string& model_path,
   std::shared_ptr<nvinfer1::ICudaEngine> engine{
       m_runtime->deserializeCudaEngine(serialized->data(), serialized->size())};
   SetEngine(std::move(engine), "LoadModel: " + model_path + " [" + ToString(precision) + "]");
+  if (cache) {
+    const std::filesystem::path stored = cache->Store(serialized->data(), serialized->size());
+    if (!stored.empty()) {
+      std::cout << "[ModelDeployImpTensorRT] engine cached: " << stored << std::endl;
+    }
+  }
+}
+
+bool ModelDeployImpTensorRT::SetEngineFromBytes(const std::vector<std::byte>& bytes,
+                                                const std::string& context) {
+  std::shared_ptr<nvinfer1::ICudaEngine> engine{
+      m_runtime->deserializeCudaEngine(bytes.data(), bytes.size())};
+  if (!engine) {
+    return false;
+  }
+  try {
+    SetEngine(std::move(engine), context);
+  } catch (const std::exception& e) {
+    std::cout << "[ModelDeployImpTensorRT] " << context << ": " << e.what() << ", rebuilding"
+              << std::endl;
+    return false;
+  }
+  return true;
 }
 
 std::vector<TensorInfo> ModelDeployImpTensorRT::InputInfos() const {

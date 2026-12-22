@@ -1,4 +1,5 @@
 build/
 *.engine
+.cvmodeldeploy/
 third_party/
 __pycache__/

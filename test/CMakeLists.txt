@@ -9,12 +9,14 @@ add_executable(CVModelDeployTests
   common/test_CocoLabels.cpp
   common/test_ImagenetLabels.cpp
   common/test_Logger.cpp
+  common/test_Sha256.cpp
   core/test_BoundedQueue.cpp
   core/test_InferPipeline.cpp
   core/test_PipeConsumer.cpp
   core/test_PipeProducer.cpp
   core/test_ThreadPool.cpp
   deploy/test_ModelDeploy.cpp
+  deploy/test_EngineCache.cpp
   deploy/test_ModelDeployImpTensorRT.cpp
   deploy/test_Tensor.cpp
   model/test_ModelHelper.cpp

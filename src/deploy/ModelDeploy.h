@@ -2,6 +2,7 @@
 #define CVMODELDEPLOY_MODEL_DEPLOY_H_
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -23,6 +24,11 @@ inline std::string ToString(Precision precision) {
   }
 }
 
+struct EngineCacheOptions {
+  bool enabled = true;
+  std::filesystem::path dir;
+};
+
 class ModelDeployImpBase;
 
 class ModelDeploy {
@@ -37,9 +43,11 @@ class ModelDeploy {
 
   void LoadModel(const std::string& model_path,
                  const std::vector<std::vector<int64_t>>& input_shapes = {},
-                 Precision precision = Precision::kFP32);
+                 Precision precision = Precision::kFP32,
+                 const EngineCacheOptions& engine_cache = {});
   std::vector<TensorInfo> InputInfos() const;
   std::vector<TensorInfo> OutputInfos() const;
+  bool LoadedFromCache() const;
   std::vector<Tensor> Inference(std::vector<TensorView> inputs);
   // Output views alias the model's pinned host buffers and stay valid until the next
   // Inference / InferViews call on this object.

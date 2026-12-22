@@ -132,6 +132,8 @@ TEST(YoloV8Test, ConfigAndStructsHaveExpectedDefaults) {
   EXPECT_FLOAT_EQ(config.iou, deploy::YoloV8::kDefaultIou);
   EXPECT_EQ(config.max_det, deploy::YoloV8::kDefaultMaxDet);
   EXPECT_EQ(config.precision, deploy::Precision::kFP32);
+  EXPECT_TRUE(config.engine_cache.enabled);
+  EXPECT_TRUE(config.engine_cache.dir.empty());
   EXPECT_TRUE(config.save_dir.empty());
   EXPECT_TRUE(config.save_txt_dir.empty());
 

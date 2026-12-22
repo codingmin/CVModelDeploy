@@ -1,4 +1,5 @@
 add_library(cvmodeldeploy_deploy SHARED
+  EngineCache.cpp
   ModelDeploy.cpp
   ModelDeployImpTensorRT.cpp
 )

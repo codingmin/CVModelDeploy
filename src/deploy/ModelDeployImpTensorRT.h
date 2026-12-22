@@ -26,10 +26,11 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
   ModelDeployImpTensorRT& operator=(ModelDeployImpTensorRT&&) = delete;
 
   void LoadModel(const std::string& model_path,
-                 const std::vector<std::vector<int64_t>>& input_shapes,
-                 Precision precision) override;
+                 const std::vector<std::vector<int64_t>>& input_shapes, Precision precision,
+                 const EngineCacheOptions& engine_cache) override;
   std::vector<TensorInfo> InputInfos() const override;
   std::vector<TensorInfo> OutputInfos() const override;
+  bool LoadedFromCache() const override { return m_loaded_from_cache; }
   std::vector<Tensor> Inference(std::vector<TensorView> inputs) override;
   std::vector<TensorView> InferViews(std::vector<TensorView> inputs) override;
 
@@ -43,6 +44,7 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
 
   void CreateRuntime();
   void SetEngine(std::shared_ptr<nvinfer1::ICudaEngine> engine, const std::string& context);
+  bool SetEngineFromBytes(const std::vector<std::byte>& bytes, const std::string& context);
   void InitInferenceResources(nvinfer1::ICudaEngine& engine);
   static void ReleaseBindings(std::vector<Binding>& bindings);
   void RequireLoaded(const std::string& context) const;
@@ -57,6 +59,7 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
   cudaStream_t m_stream = nullptr;
   std::vector<Binding> m_inputs;
   std::vector<Binding> m_outputs;
+  bool m_loaded_from_cache = false;
 };
 
 }

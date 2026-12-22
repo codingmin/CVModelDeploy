@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -17,6 +19,8 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <unistd.h>
 
 #include "common/ImagenetLabels.h"
 #include "core/InferPipeline.hpp"
@@ -30,6 +34,7 @@ constexpr size_t kQueueCap = 16;
 constexpr int kTargetH = 224;
 constexpr int kTargetW = 224;
 constexpr float kFp16LogitTolerance = 0.25f;
+constexpr float kRebuildLogitTolerance = 0.02f;
 const std::vector<std::vector<int64_t>> kInputShapes = {{1, 3, kTargetH, kTargetW}};
 const char* const kSkipMessage =
     "set CVMODELDEPLOY_ONNX_MODEL=/path/to/model.onnx to enable this GPU test";
@@ -222,6 +227,181 @@ TEST(ModelDeployImpTensorRTTest, PipelineBatch) {
   EXPECT_GT(pipeline_ms, 0.0);
   PrintBatchThroughput("Pipeline", kBatchCount, pipeline_ms);
   std::cout << "[Pipeline] " << ok_frames.load() << "/" << kBatchCount << " ok" << std::endl;
+}
+
+const std::filesystem::path& TestCacheDir() {
+  static const std::filesystem::path dir = [] {
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() /
+        ("cvmodeldeploy_engine_cache_gpu_" + std::to_string(getpid()));
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    return dir;
+  }();
+  return dir;
+}
+
+std::vector<std::string> EngineFileNames(const std::filesystem::path& dir) {
+  std::vector<std::string> names;
+  for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+    if (entry.path().extension() == ".engine") {
+      names.push_back(entry.path().filename().string());
+    }
+  }
+  return names;
+}
+
+deploy::EngineCacheOptions CacheIn(const std::filesystem::path& dir) {
+  return {true, dir};
+}
+
+class ScopedEnv {
+ public:
+  ScopedEnv(const char* name, const std::string& value) : m_name(name) {
+    const char* old = std::getenv(name);
+    if (old != nullptr) {
+      m_old = old;
+      m_set = true;
+    }
+    Set(value.c_str());
+  }
+  ~ScopedEnv() { Set(m_set ? m_old.c_str() : nullptr); }
+
+ private:
+  void Set(const char* value) {
+    if (value == nullptr) {
+      unsetenv(m_name.c_str());
+    } else {
+      setenv(m_name.c_str(), value, 1);
+    }
+  }
+  std::string m_name;
+  std::string m_old;
+  bool m_set = false;
+};
+
+class ReadOnlyDir {
+ public:
+  explicit ReadOnlyDir(const std::filesystem::path& path) : m_path(path) {
+    std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+    std::filesystem::permissions(
+        path,
+        std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec |
+            std::filesystem::perms::group_read | std::filesystem::perms::group_exec |
+            std::filesystem::perms::others_read | std::filesystem::perms::others_exec,
+        std::filesystem::perm_options::replace);
+  }
+  ~ReadOnlyDir() {
+    std::error_code error;
+    std::filesystem::permissions(m_path, std::filesystem::perms::owner_all,
+                                 std::filesystem::perm_options::replace, error);
+    std::filesystem::remove_all(m_path, error);
+  }
+
+ private:
+  std::filesystem::path m_path;
+};
+
+TEST(ModelDeployImpTensorRTTest, EngineCacheStoresThenReloadsAndRebuildsACorruptFile) {
+  const char* model_path = GetModelPath();
+  if (model_path == nullptr) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+  const std::filesystem::path dir = TestCacheDir();
+  ASSERT_TRUE(EngineFileNames(dir).empty());
+  deploy::ModelDeploy built;
+  built.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, CacheIn(dir));
+  EXPECT_FALSE(built.LoadedFromCache());
+  ASSERT_EQ(EngineFileNames(dir).size(), 1u);
+  const std::vector<float> logits =
+      InferFloat(built, LoadImageBlob(built), ImageInput(built).shape);
+  ExpectValidPrediction(logits, "built");
+
+  deploy::ModelDeploy cached;
+  cached.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, CacheIn(dir));
+  EXPECT_TRUE(cached.LoadedFromCache());
+  EXPECT_EQ(EngineFileNames(dir).size(), 1u);
+  ExpectNear(InferFloat(cached, LoadImageBlob(cached), ImageInput(cached).shape), logits, 1e-6f);
+
+  const std::filesystem::path engine = dir / EngineFileNames(dir).front();
+  std::vector<char> head(64);
+  {
+    std::ifstream in(engine, std::ios::binary);
+    in.read(head.data(), static_cast<std::streamsize>(head.size()));
+  }
+  {
+    std::ofstream out(engine, std::ios::binary | std::ios::trunc);
+    out.write(head.data(), static_cast<std::streamsize>(head.size()));
+  }
+  deploy::ModelDeploy repaired;
+  repaired.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, CacheIn(dir));
+  EXPECT_FALSE(repaired.LoadedFromCache());
+  EXPECT_GT(std::filesystem::file_size(engine), 1u << 20);
+  const std::vector<float> rebuilt =
+      InferFloat(repaired, LoadImageBlob(repaired), ImageInput(repaired).shape);
+  float max_abs_diff = 0.0f;
+  for (size_t i = 0; i < logits.size(); ++i) {
+    max_abs_diff = std::max(max_abs_diff, std::abs(rebuilt[i] - logits[i]));
+  }
+  std::cout << "rebuild vs first build logits: max abs diff " << max_abs_diff << std::endl;
+  EXPECT_EQ(Top1Index(rebuilt), Top1Index(logits));
+  EXPECT_LT(max_abs_diff, kRebuildLogitTolerance);
+  deploy::ModelDeploy again;
+  again.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, CacheIn(dir));
+  EXPECT_TRUE(again.LoadedFromCache());
+}
+
+TEST(ModelDeployImpTensorRTTest, EngineCacheKeepsPrecisionsApartAndCanBeDisabled) {
+  const char* model_path = GetModelPath();
+  if (model_path == nullptr) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+  const std::filesystem::path dir = TestCacheDir();
+  deploy::ModelDeploy fp32_model;
+  fp32_model.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, CacheIn(dir));
+  const size_t before = EngineFileNames(dir).size();
+  deploy::ModelDeploy fp16_model;
+  fp16_model.LoadModel(model_path, kInputShapes, deploy::Precision::kFP16, CacheIn(dir));
+  EXPECT_FALSE(fp16_model.LoadedFromCache());
+  const std::vector<std::string> names = EngineFileNames(dir);
+  ASSERT_EQ(names.size(), before + 1);
+  size_t fp16_files = 0;
+  for (const std::string& name : names) {
+    fp16_files += name.find(".fp16.") != std::string::npos ? 1u : 0u;
+    EXPECT_NE(name.find(".sm"), std::string::npos);
+  }
+  EXPECT_EQ(fp16_files, 1u);
+  EXPECT_EQ(ImageInput(fp16_model).dtype, deploy::DType::kF32);
+
+  deploy::ModelDeploy disabled;
+  disabled.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, {false, dir});
+  EXPECT_FALSE(disabled.LoadedFromCache());
+  EXPECT_EQ(EngineFileNames(dir).size(), names.size());
+}
+
+TEST(ModelDeployImpTensorRTTest, EngineCacheFallsBackToTheUserCacheDirWhenTheModelDirIsReadOnly) {
+  const char* model_path = GetModelPath();
+  if (model_path == nullptr) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+  const std::filesystem::path dir = TestCacheDir();
+  deploy::ModelDeploy warm;
+  warm.LoadModel(model_path, kInputShapes, deploy::Precision::kFP32, CacheIn(dir));
+  const std::filesystem::path model_dir = dir / "models";
+  std::filesystem::create_directories(model_dir);
+  const std::filesystem::path copy = model_dir / "model.onnx";
+  std::filesystem::copy_file(model_path, copy, std::filesystem::copy_options::overwrite_existing);
+  const ReadOnlyDir read_only(model_dir);
+  ScopedEnv cache_dir("CVMODELDEPLOY_CACHE_DIR", dir.string());
+  const size_t before = EngineFileNames(dir).size();
+
+  deploy::ModelDeploy model;
+  model.LoadModel(copy, kInputShapes);
+  EXPECT_TRUE(model.LoadedFromCache());
+  EXPECT_FALSE(std::filesystem::exists(model_dir / ".cvmodeldeploy"));
+  EXPECT_EQ(EngineFileNames(dir).size(), before);
+  ExpectValidPrediction(InferFloat(model, LoadImageBlob(model), ImageInput(model).shape),
+                        "fallback");
 }
 
 TEST(ModelDeployImpTensorRTTest, InferenceOnLoadGpuSucceeds) {

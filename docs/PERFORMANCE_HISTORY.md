@@ -1,5 +1,5 @@
 
-整个推理过程做过六个优化，按时间顺序是：固定输入shape、warmup、多线程读取解码、FP16 推理、Decode argmax 改 class-major、输出零拷贝。
+整个推理过程做过七个优化，按时间顺序是：固定输入shape、warmup、多线程读取解码、FP16 推理、Decode argmax 改 class-major、输出零拷贝、engine 缓存。
 
 | 优化 | 提交 | 解决的问题 | 效果 |
 |---|---|---|---|
@@ -9,6 +9,7 @@
 | 4、FP16 推理（opt-in） | perf-yolov8 分支，2026-12-22 | GPU 以 FP32/TF32 跑，Tensor Core 利用率 4.8%，kernel 受带宽和延迟限制 | 单张 inference 阶段 2.64 ms -> 1.77 ms（-31%），整帧 5.05 ms -> 4.17 ms（-16%）；检测框与 FP32 的差：归一化中心 ≤ 0.008、分数 ≤ 0.02，coco128 mAP50 持平（0.594 vs 0.595） |
 | 5、Decode argmax 改 class-major | perf-yolov8 分支，2026-12-22 | 每个 anchor 跨 80 行取最大分数，相邻读取相隔 33.6 KB，672k 次访问几乎全部缓存未命中 | decode 阶段 1.65 ms -> 0.25 ms（min，-85%），FP16 整帧 4.17 ms -> 2.95 ms（-29%）；对同一输出张量检测结果逐位相同 |
 | 6、输出零拷贝（InferViews） | perf-yolov8 分支，2026-12-22 | 输出在 CPU 侧拷 2 次、每次迭代新分配 2 块 2.8 MB 缓冲 | inference 阶段 -0.23 ms（同一时间窗 A/B），FP16 整帧 2.84 ms -> 2.53 ms（-11%）；结果不变 |
+| 7、engine 缓存 | perf-yolov8 分支，2026-12-22 | 每次启动都从 onnx 构建 engine：yolov8n FP32 40 s、FP16 154 s | `YoloV8Detect` 启动 40.2 s -> 0.45 s（FP32）、154.1 s -> 0.34 s（FP16）；每帧耗时不变 |
 
 前三个优化有先后依赖：先让GPU算得快（优化1），再处理第一次推理慢（优化2）；GPU侧快了约50倍之后，CPU侧读图解码才暴露成新的瓶颈（优化3）。优化4起是 YOLOv8 在 Nsight 分析（[分析文档](/home/dai/Desktop/dai/docs/AI/CVModelDeploy-YOLOv8-Nsight瓶颈分析与优化方案-2026-12-21.md)）基础上按瓶颈逐项做的，下面逐项记录原理和实测。
 
@@ -26,7 +27,7 @@
 环境和基线：
 
 - 同上机器；模型 yolov8n.onnx（Ultralytics 官方导出，FP32，`images` [1,3,640,640] -> `output0` [1,84,8400]）；图片 bus.jpg 810x1080
-- 测量工具 `yolo_prof_driver`（仓库外的 profiling 目录，用法见分析文档第 8 节）：帧已在内存（`--read once`），50 次迭代，每轮从 onnx 构建 engine；`--mode stage` 拆成 resize / toBlob / inference / decode 四个 NVTX 阶段，`--mode model` 走仓库 `YoloV8` 类（PrepareFrame / RunFrame）
+- 测量工具 `yolo_prof_driver`（仓库外的 profiling 目录，用法见分析文档第 8 节）：帧已在内存（`--read once`），50 次迭代，每轮从 onnx 构建 engine（优化 7 之后改为读 `build/.cvmodeldeploy/` 下的缓存，构建结果相同，每帧耗时不受影响）；`--mode stage` 拆成 resize / toBlob / inference / decode 四个 NVTX 阶段，`--mode model` 走仓库 `YoloV8` 类（PrepareFrame / RunFrame）
 - GPU 被桌面占用，单轮数字有 ±3% 抖动，偶尔出现整轮翻倍的离群值；对比时同一段时间内交替测，每档 3 轮，看 min / median，不看 mean
 - 精度验证：coco128（128 张）用 `YoloV8Detect --save-txt` 导出标签，`scripts/compare_yolo.py` 逐框对照 Ultralytics onnx 推理，并用真值算 mAP50（README"效果验证"）
 - 基线（优化 3 之后）：stage 5.05 / 5.07 ms/iter（min / median）= resize 0.31 + toBlob 0.44 + inference 2.64 + decode 1.65；model 4.97 / 5.03 = PrepareFrame 0.76 + RunFrame 4.21
@@ -102,3 +103,42 @@ FP32 档同比例：stage 整帧 5.05 -> 4.18，model 整帧 4.97 -> 4.13（deco
 | 变化 | -0.23 | +0.03 | -0.28，-7.7% |
 
 decode 在 pinned 内存上直接读（0.29）和读 `vector`（0.26）差 0.03 ms，在抖动范围内；这一项净收益约 0.2~0.3 ms，整帧 -8% ~ -12%。
+
+### 7、engine 缓存
+
+问题：`LoadModel` 每次都从 onnx 构建 engine，本机 yolov8n FP32 约 40 s、FP16 约 154 s（ResNet50 FP32 约 15 s、FP16 约 26 s）。单帧耗时与此无关，但每次改参数、重启进程、跑一遍单测都要重新等；分析文档第 6.6 节的结论是构建一次落盘，之后直接反序列化。
+
+原理：`IBuilder::buildSerializedNetwork` 返回的序列化 blob 可以用 `IRuntime::deserializeCudaEngine` 直接加载，yolov8n 约 0.3 s。关键是缓存文件名要编码全部构建输入，少任何一项都可能误用旧文件：
+
+- 模型名 + onnx 内容的 SHA-256 前 16 位（文件改了内容就变，与文件名无关）
+- 精度 `fp32` / `fp16`
+- 输入 shape，`1x3x640x640`，多输入用 `-` 连接，不指定 shape 的静态模型记 `static`
+- GPU：`sm89_NVIDIA_GeForce_RTX_4060`（engine 与计算能力和 GPU 型号绑定）
+- TensorRT 版本：`trt10_16_1`（不同版本的序列化格式不保证兼容）
+- builder 优化等级：`opt3`（优化 8 做成配置项，缓存键已预留）
+
+例如 `yolov8n.fp16.1x3x640x640.sm89_NVIDIA_GeForce_RTX_4060.trt10_16_1.opt3.b2bc52f40e8e1c53.engine`。
+
+行为：
+
+- 默认写到 `<onnx 所在目录>/.cvmodeldeploy/`，该目录不可写时回退到 `~/.cache/cvmodeldeploy/`（环境变量 `CVMODELDEPLOY_CACHE_DIR` 可覆盖）；`EngineCacheOptions::dir` 指定目录时只找、只写这一处。
+- `EngineCacheOptions::enabled = false` / `YoloV8Detect --no-engine-cache` 完全关闭，不读不写任何文件。
+- 读到的文件反序列化失败（损坏、TensorRT 版本不符）就重新构建并覆盖它；写入先写 `.tmp.<pid>` 再 rename，多个进程同时构建同一模型也只会留下完整的文件。
+- 写失败只打印一行提示，不影响推理。
+
+改动：`deploy/EngineCache.{h,cpp}`（缓存键、文件名、候选目录、原子写入）、`common/Sha256.h`（只有头文件的 SHA-256，FIPS 180-4）、`ModelDeploy::LoadModel(path, shapes, precision, engine_cache)` 与 `LoadedFromCache()`，`YoloV8Config` / `ResNet50Config` 透传 `engine_cache`，`YoloV8Detect --engine-cache-dir / --no-engine-cache`。
+
+精度：同一个 engine 文件反序列化后的输出与首次构建逐位相同（单测用 1e-6 对照 1000 个 logits，多次运行差值恒为 0）。不同次构建的 engine 之间不保证逐位一致：builder 按实测耗时选 tactic，两次构建可能选到不同的 kernel。ResNet50 FP32 两次构建的 logits 最大绝对差三次运行分别是 0 / 0.0017 / 0.0037，top-1 不变；单测上限设 0.02（FP16 对 FP32 实测 0.046，上限 0.25）。要对比精度先让两边用同一个缓存文件，这也是优化 5 里 coco128 标签出现 1e-4 级差异的来源。
+
+验证：`test_Sha256.cpp`（标准向量、分块 Update、文件哈希）、`test_EngineCache.cpp`（文件名清洗、候选目录、Store 后 Load、只读目录回退）、真机 `EngineCacheStoresThenReloadsAndRebuildsACorruptFile` / `EngineCacheKeepsPrecisionsApartAndCanBeDisabled` / `EngineCacheFallsBackToTheUserCacheDirWhenTheModelDirIsReadOnly`；YOLO / ResNet 端到端不变。单测本身受益明显：`YoloV8Test.EndToFp16StaysCloseToFp32Detections` 190.6 s -> 0.18 s，`LoadModelFp16KeepsFloatIoAndStaysCloseToFp32` 26.1 s -> 0.8 s（第二次运行起读 `build/.cvmodeldeploy/`）。
+
+实测（`YoloV8Detect`，整个进程的墙钟时间，含 warmup 和一张图，各 2 次）：
+
+| 档 | 每次从 onnx 构建（`--no-engine-cache`） | 读缓存 |
+|---|---|---|
+| FP32 | 40.58 / 40.20 s | 0.45 / 0.45 s |
+| FP16 | 154.13 / 154.16 s | 0.34 / 0.34 s |
+
+每帧耗时不变：driver FP16 档 stage 2.62 ms/iter、model 2.66，与优化 6 之后一致。这一项只影响启动时间。
+
+代价：磁盘占用（yolov8n FP32 18 MB / FP16 8 MB，ResNet50 FP32 108 MB / FP16 49 MB），`.cvmodeldeploy/` 已加进 `.gitignore`；读到的缓存反序列化后第一次 enqueue 还要加载 kernel，这是 0.3~0.4 s 里的一部分。

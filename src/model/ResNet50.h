@@ -17,6 +17,7 @@ namespace deploy {
 
 struct ResNet50Config {
   int img_size = 224;
+  EngineCacheOptions engine_cache;
   std::filesystem::path save_dir;
 };
 
