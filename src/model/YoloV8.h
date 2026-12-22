@@ -17,6 +17,8 @@
 
 namespace deploy {
 
+class GpuLetterbox;
+
 struct YoloV8Config {
   int img_size = 640;
   float conf = 0.25f;
@@ -24,6 +26,9 @@ struct YoloV8Config {
   int max_det = 300;
   EngineOptions engine;
   RuntimeOptions runtime;
+  // Letterbox + normalize + HWC->CHW run as a CUDA kernel writing into the engine input buffer;
+  // the frame carries the raw BGR image instead of the float blob.
+  bool gpu_preprocess = false;
   std::filesystem::path save_dir;
   std::filesystem::path save_txt_dir;
 };
@@ -63,6 +68,7 @@ class YoloV8 final : public IModel {
  private:
   YoloV8Config m_config;
   ModelDeploy m_model;
+  std::unique_ptr<GpuLetterbox> m_gpu_letterbox;
   std::vector<int64_t> m_input_shape;
   int m_num_classes = 0;
   int m_num_anchors = 0;

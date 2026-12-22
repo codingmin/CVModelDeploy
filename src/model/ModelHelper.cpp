@@ -55,7 +55,11 @@ std::vector<float> InferFloat(ModelDeploy& model, const std::vector<float>& blob
 
 std::span<const float> InferFloatSpan(ModelDeploy& model, const std::vector<float>& blob,
                                       const std::vector<int64_t>& shape) {
-  const std::vector<TensorView> outputs = model.InferViews({MakeTensorView(blob, shape)});
+  return InferFloatSpan(model, MakeTensorView(blob, shape));
+}
+
+std::span<const float> InferFloatSpan(ModelDeploy& model, const TensorView& input) {
+  const std::vector<TensorView> outputs = model.InferViews({input});
   if (outputs.size() != 1 || outputs.front().dtype != DType::kF32 ||
       outputs.front().data == nullptr) {
     throw std::runtime_error("this example needs a model with one f32 output tensor");

@@ -461,6 +461,64 @@ TEST(ModelDeployImpTensorRTTest, CudaGraphReplaysNewInputsAndMatchesEagerOutputs
   EXPECT_THROW((void)graph_model.InferViews({}), std::runtime_error);
 }
 
+TEST(ModelDeployImpTensorRTTest, DeviceInputViewSkipsTheHostCopyAndMatchesHostInputs) {
+  const char* model_path = GetModelPath();
+  if (model_path == nullptr) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+  const std::filesystem::path dir = TestCacheDir();
+  deploy::RuntimeOptions eager_runtime;
+  eager_runtime.cuda_graph = false;
+  deploy::ModelDeploy graph_model;
+  graph_model.LoadModel(model_path, kInputShapes, CacheIn(dir));
+  deploy::ModelDeploy eager_model;
+  eager_model.LoadModel(model_path, kInputShapes, CacheIn(dir), eager_runtime);
+  EXPECT_TRUE(graph_model.UsingCudaGraph());
+  EXPECT_FALSE(eager_model.UsingCudaGraph());
+  ASSERT_NE(graph_model.Stream(), nullptr);
+  ASSERT_NE(eager_model.Stream(), nullptr);
+
+  const deploy::TensorInfo input = ImageInput(graph_model);
+  const deploy::TensorView view = graph_model.DeviceInputView(0);
+  EXPECT_EQ(view.dtype, input.dtype);
+  EXPECT_EQ(view.shape, input.shape);
+  EXPECT_TRUE(view.on_device);
+  ASSERT_NE(view.data, nullptr);
+  EXPECT_EQ(graph_model.DeviceInputView(0).data, view.data);
+  EXPECT_THROW((void)graph_model.DeviceInputView(1), std::out_of_range);
+  EXPECT_THROW((void)graph_model.DeviceInputView(1), std::logic_error);
+
+  const std::vector<float> blob = LoadImageBlob(graph_model);
+  const std::vector<float> zeros(blob.size(), 0.0f);
+  const size_t bytes = blob.size() * sizeof(float);
+  const std::vector<float> expect = InferFloat(graph_model, blob, input.shape);
+  const std::vector<float> expect_zeros = InferFloat(graph_model, zeros, input.shape);
+  ASSERT_NE(expect, expect_zeros);
+  ExpectValidPrediction(expect, "host input");
+
+  const auto run_device = [&](deploy::ModelDeploy& model, const deploy::TensorView& device_view) {
+    const std::vector<deploy::TensorView> views = model.InferViews({device_view});
+    return std::vector<float>(static_cast<const float*>(views.front().data),
+                              static_cast<const float*>(views.front().data) + expect.size());
+  };
+  for (deploy::ModelDeploy* model : {&graph_model, &eager_model}) {
+    ASSERT_EQ(cudaMemcpy(const_cast<void*>(view.data), blob.data(), bytes, cudaMemcpyHostToDevice),
+              cudaSuccess);
+    EXPECT_EQ(run_device(*model, view), expect) << (model->UsingCudaGraph() ? "graph" : "eager");
+
+    void* other = nullptr;
+    ASSERT_EQ(cudaMalloc(&other, bytes), cudaSuccess);
+    ASSERT_EQ(cudaMemcpy(other, zeros.data(), bytes, cudaMemcpyHostToDevice), cudaSuccess);
+    const deploy::TensorView other_view{input.dtype, input.shape, other, true};
+    EXPECT_EQ(run_device(*model, other_view), expect_zeros);
+    const deploy::TensorView wrong_shape{input.dtype, {1, 3, 224, 225}, other, true};
+    const std::string shape_message =
+        CatchRuntimeError([&] { (void)model->InferViews({wrong_shape}); });
+    EXPECT_NE(shape_message.find("shape mismatch"), std::string::npos);
+    ASSERT_EQ(cudaFree(other), cudaSuccess);
+  }
+}
+
 TEST(ModelDeployImpTensorRTTest, BuilderOptimizationLevelGetsItsOwnCacheFile) {
   const char* model_path = GetModelPath();
   if (model_path == nullptr) {

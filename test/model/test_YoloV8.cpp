@@ -76,6 +76,18 @@ std::shared_ptr<deploy::YoloV8> GetOrLoadYoloV8Fp16() {
   return model;
 }
 
+std::shared_ptr<deploy::YoloV8> GetOrLoadYoloV8GpuPreprocess() {
+  static const std::shared_ptr<deploy::YoloV8> model = [] {
+    if (GetYoloModelPath() == nullptr) {
+      return std::shared_ptr<deploy::YoloV8>{};
+    }
+    deploy::YoloV8Config config;
+    config.gpu_preprocess = true;
+    return std::make_shared<deploy::YoloV8>(GetYoloModelPath(), config);
+  }();
+  return model;
+}
+
 float BoxIou(const deploy::Detection& a, const deploy::Detection& b) {
   const float inter_w = std::max(0.0f, std::min(a.x2, b.x2) - std::max(a.x1, b.x1));
   const float inter_h = std::max(0.0f, std::min(a.y2, b.y2) - std::max(a.y1, b.y1));
@@ -136,6 +148,7 @@ TEST(YoloV8Test, ConfigAndStructsHaveExpectedDefaults) {
   EXPECT_TRUE(config.engine.engine_cache.enabled);
   EXPECT_TRUE(config.engine.engine_cache.dir.empty());
   EXPECT_TRUE(config.runtime.cuda_graph);
+  EXPECT_FALSE(config.gpu_preprocess);
   EXPECT_TRUE(config.save_dir.empty());
   EXPECT_TRUE(config.save_txt_dir.empty());
 
@@ -236,6 +249,83 @@ TEST(YoloV8Test, EndToFp16StaysCloseToFp32Detections) {
   ASSERT_EQ(fp16_typed->detections.size(), 5u);
   EXPECT_EQ(fp16_typed->class_names.size(), 80u);
   ExpectCloseDetections(fp32_typed->detections, fp16_typed->detections, 3.0f, 0.03f);
+}
+
+TEST(YoloV8Test, GpuPreprocessMatchesTheCpuPathDetections) {
+  const std::shared_ptr<deploy::YoloV8> cpu_model = GetOrLoadYoloV8();
+  const std::shared_ptr<deploy::YoloV8> gpu_model = GetOrLoadYoloV8GpuPreprocess();
+  if (!cpu_model || !gpu_model) {
+    GTEST_SKIP() << kSkipYoloMessage;
+  }
+  EXPECT_EQ(gpu_model->InputShape(), cpu_model->InputShape());
+
+  cv::Mat image = cv::imread(YOLO_TEST_ASSET, cv::IMREAD_COLOR);
+  const auto make_input = [&](const cv::Mat& mat, deploy::PixelFormat format,
+                              const std::string& id) {
+    deploy::ImageInput input;
+    input.image = {mat.data, mat.cols, mat.rows, mat.channels(), mat.step, format};
+    input.source_id = id;
+    return input;
+  };
+  const auto expect_same = [&](const std::unique_ptr<deploy::ResultBase>& cpu_result,
+                               const std::unique_ptr<deploy::ResultBase>& gpu_result) {
+    const auto* cpu_typed = dynamic_cast<const deploy::YoloV8Result*>(cpu_result.get());
+    const auto* gpu_typed = dynamic_cast<const deploy::YoloV8Result*>(gpu_result.get());
+    ASSERT_NE(cpu_typed, nullptr);
+    ASSERT_NE(gpu_typed, nullptr);
+    EXPECT_EQ(gpu_typed->source_id, cpu_typed->source_id);
+    EXPECT_EQ(gpu_typed->note, cpu_typed->note);
+    EXPECT_EQ(gpu_typed->class_names.size(), cpu_typed->class_names.size());
+    ASSERT_EQ(gpu_typed->detections.size(), cpu_typed->detections.size());
+    for (size_t i = 0; i < cpu_typed->detections.size(); ++i) {
+      const deploy::Detection& expect = cpu_typed->detections[i];
+      const deploy::Detection& actual = gpu_typed->detections[i];
+      EXPECT_EQ(actual.class_index, expect.class_index);
+      EXPECT_FLOAT_EQ(actual.x1, expect.x1);
+      EXPECT_FLOAT_EQ(actual.y1, expect.y1);
+      EXPECT_FLOAT_EQ(actual.x2, expect.x2);
+      EXPECT_FLOAT_EQ(actual.y2, expect.y2);
+      EXPECT_FLOAT_EQ(actual.score, expect.score);
+    }
+  };
+
+  const auto run_both = [&](const deploy::ImageInput& input) {
+    const std::unique_ptr<deploy::ResultBase> cpu_result =
+        cpu_model->RunFrame(*cpu_model->PrepareFrame(input));
+    expect_same(cpu_result, gpu_model->RunFrame(*gpu_model->PrepareFrame(input)));
+  };
+
+  std::unique_ptr<deploy::FrameBase> gpu_frame =
+      gpu_model->PrepareFrame(make_input(image, deploy::PixelFormat::kBGR8, YOLO_TEST_ASSET));
+  auto* typed_frame = dynamic_cast<deploy::YoloV8Frame*>(gpu_frame.get());
+  ASSERT_NE(typed_frame, nullptr);
+  EXPECT_TRUE(typed_frame->blob.empty());
+  ASSERT_FALSE(typed_frame->image.empty());
+  EXPECT_EQ(typed_frame->original_size, cv::Size(810, 1080));
+  EXPECT_FLOAT_EQ(typed_frame->letterbox.gain, 640.0f / 1080.0f);
+  EXPECT_EQ(typed_frame->letterbox.left, 80);
+  EXPECT_EQ(typed_frame->letterbox.top, 0);
+  EXPECT_NE(typed_frame->image.data, image.data);
+  const cv::Mat source_before = image.clone();
+  image.setTo(cv::Scalar::all(0));
+  const std::unique_ptr<deploy::ResultBase> cpu_result =
+      cpu_model->RunFrame(*cpu_model->PrepareFrame(
+          make_input(source_before, deploy::PixelFormat::kBGR8, YOLO_TEST_ASSET)));
+  const std::unique_ptr<deploy::ResultBase> gpu_result = gpu_model->RunFrame(*gpu_frame);
+  expect_same(cpu_result, gpu_result);
+  auto* typed_result = dynamic_cast<deploy::YoloV8Result*>(gpu_result.get());
+  ASSERT_NE(typed_result, nullptr);
+  EXPECT_EQ(typed_result->detections.size(), 5u);
+  EXPECT_TRUE(typed_result->note.empty());
+
+  cv::Mat rgb;
+  cv::cvtColor(source_before, rgb, cv::COLOR_BGR2RGB);
+  run_both(make_input(rgb, deploy::PixelFormat::kRGB8, "cam0_0001"));
+  const cv::Mat small = source_before(cv::Rect(0, 0, 810, 1000));
+  run_both(make_input(small, deploy::PixelFormat::kBGR8, "small"));
+  run_both(make_input(cv::Mat(64, 48, CV_8UC3, cv::Scalar(200, 30, 90)), deploy::PixelFormat::kBGR8,
+                      "solid"));
+  EXPECT_THROW((void)gpu_model->PrepareFrame(deploy::ImageInput{}), std::invalid_argument);
 }
 
 TEST(YoloV8Test, ConstructorRejectsSaveDirThatIsAFile) {

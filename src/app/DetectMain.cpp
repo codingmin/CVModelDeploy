@@ -16,6 +16,7 @@ constexpr char kNoEngineCacheFlag[] = "--no-engine-cache";
 constexpr char kEngineCacheDirOption[] = "--engine-cache-dir";
 constexpr char kOptLevelOption[] = "--opt-level";
 constexpr char kNoCudaGraphFlag[] = "--no-cuda-graph";
+constexpr char kGpuPreprocessFlag[] = "--gpu-preprocess";
 
 void PrintHelp(const char* program) {
   std::cout
@@ -41,6 +42,8 @@ void PrintHelp(const char* program) {
          "captured after warmup\n"
          "  --opt-level N    TensorRT builder optimization level 0-5 (default 3; 5 searches "
          "more tactics, slower build, cached like any other engine)\n"
+         "  --gpu-preprocess Run letterbox + normalize + HWC->CHW as a CUDA kernel writing "
+         "straight into the engine input (same result as the CPU path)\n"
          "  --save-dir DIR   Save annotated images to DIR, "
          "existing files are not overwritten\n"
          "  --save-txt DIR   Save one YOLO label file per image to DIR (class cx cy w h conf, "
@@ -96,6 +99,7 @@ int main(int argc, char* argv[]) {
         {kFp16Flag, [&config] { config.engine.precision = deploy::Precision::kFP16; }},
         {kNoEngineCacheFlag, [&config] { config.engine.engine_cache.enabled = false; }},
         {kNoCudaGraphFlag, [&config] { config.runtime.cuda_graph = false; }},
+        {kGpuPreprocessFlag, [&config] { config.gpu_preprocess = true; }},
     };
     app::CommandLine command_line =
         app::ParseArguments(argc, argv, deploy::YoloV8::kDefaultImgSize, options, flags);
@@ -109,7 +113,8 @@ int main(int argc, char* argv[]) {
     std::cout << "Loading engine (" << deploy::ToString(config.engine.precision) << ", builder opt "
               << config.engine.builder_opt_level << ", engine cache "
               << (config.engine.engine_cache.enabled ? "on" : "off") << ", cuda graph "
-              << (config.runtime.cuda_graph ? "on" : "off") << ") ..." << std::endl;
+              << (config.runtime.cuda_graph ? "on" : "off") << ", gpu preprocess "
+              << (config.gpu_preprocess ? "on" : "off") << ") ..." << std::endl;
     deploy::YoloV8 model(command_line.model_path, config);
     app::RunModel(model, command_line.image_paths);
   } catch (const std::exception& e) {

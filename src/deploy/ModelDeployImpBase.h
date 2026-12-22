@@ -1,6 +1,9 @@
 #ifndef CVMODELDEPLOY_MODEL_DEPLOY_IMP_BASE_H_
 #define CVMODELDEPLOY_MODEL_DEPLOY_IMP_BASE_H_
 
+#include <cuda_runtime.h>
+
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -27,6 +30,8 @@ class ModelDeployImpBase {
   virtual std::vector<TensorInfo> OutputInfos() const = 0;
   virtual bool LoadedFromCache() const = 0;
   virtual bool UsingCudaGraph() const = 0;
+  virtual cudaStream_t Stream() const = 0;
+  virtual TensorView DeviceInputView(size_t index) const = 0;
 
   virtual std::vector<Tensor> Inference(std::vector<TensorView> inputs) = 0;
   virtual std::vector<TensorView> InferViews(std::vector<TensorView> inputs) = 0;

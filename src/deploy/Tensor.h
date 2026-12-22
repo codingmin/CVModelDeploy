@@ -81,6 +81,9 @@ struct TensorView {
   DType dtype = DType::kF32;
   std::vector<int64_t> shape;
   const void* data = nullptr;
+  // data is device memory; an input view with this set skips the host staging copy (see
+  // ModelDeploy::DeviceInputView).
+  bool on_device = false;
 };
 
 struct Tensor {

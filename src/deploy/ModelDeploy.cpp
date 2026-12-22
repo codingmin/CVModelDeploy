@@ -36,6 +36,14 @@ bool ModelDeploy::UsingCudaGraph() const {
   return m_impl->UsingCudaGraph();
 }
 
+cudaStream_t ModelDeploy::Stream() const {
+  return m_impl->Stream();
+}
+
+TensorView ModelDeploy::DeviceInputView(size_t index) const {
+  return m_impl->DeviceInputView(index);
+}
+
 std::vector<Tensor> ModelDeploy::Inference(std::vector<TensorView> inputs) {
   return m_impl->Inference(std::move(inputs));
 }

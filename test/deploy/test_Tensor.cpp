@@ -64,12 +64,21 @@ TEST(TensorTest, TensorSizeBytesFollowsDtype) {
   EXPECT_EQ(MakeTensor({6}, std::vector<int8_t>{1, 2, 3, 4, 5, 6}).SizeBytes(), 6u);
 }
 
+TEST(TensorTest, TensorViewDefaultsToHostMemory) {
+  deploy::TensorView view;
+  EXPECT_EQ(view.dtype, deploy::DType::kF32);
+  EXPECT_EQ(view.data, nullptr);
+  EXPECT_TRUE(view.shape.empty());
+  EXPECT_FALSE(view.on_device);
+}
+
 TEST(TensorTest, MakeTensorViewBorrowsCallerBuffer) {
   const std::vector<float> values(6, 1.0f);
   const deploy::TensorView view = deploy::MakeTensorView(values, {1, 3, 2});
   EXPECT_EQ(view.dtype, deploy::DType::kF32);
   EXPECT_EQ(view.shape, (std::vector<int64_t>{1, 3, 2}));
   EXPECT_EQ(view.data, static_cast<const void*>(values.data()));
+  EXPECT_FALSE(view.on_device);
 }
 
 TEST(TensorTest, MakeTensorViewRejectsSizeMismatch) {

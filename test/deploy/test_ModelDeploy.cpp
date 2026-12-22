@@ -55,6 +55,14 @@ TEST(ModelDeployTest, OutputInfosBeforeLoadModelThrows) {
   EXPECT_NE(message.find("engine is not built yet"), std::string::npos);
 }
 
+TEST(ModelDeployTest, StreamAndDeviceInputViewBeforeLoadModelThrow) {
+  deploy::ModelDeploy model;
+  const std::string stream_message = CatchRuntimeError([&] { (void)model.Stream(); });
+  EXPECT_NE(stream_message.find("engine is not built yet"), std::string::npos);
+  const std::string view_message = CatchRuntimeError([&] { (void)model.DeviceInputView(0); });
+  EXPECT_NE(view_message.find("engine is not built yet"), std::string::npos);
+}
+
 TEST(ModelDeployTest, LoadModelRejectsUnsupportedPrecisionBeforeLoading) {
   deploy::ModelDeploy model;
   const std::string message = CatchInvalidArgument([&] {

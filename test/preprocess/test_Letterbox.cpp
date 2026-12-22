@@ -184,6 +184,30 @@ TEST(LetterboxTest, ResizeLeavesTheInputUnchanged) {
   EXPECT_EQ(cv::norm(image, before, cv::NORM_INF), 0.0);
 }
 
+TEST(LetterboxTest, ScaledSizeGivesTheResizeGeometry) {
+  deploy::LetterboxInfo info;
+  EXPECT_EQ(deploy::Letterbox::ScaledSize(cv::Size(810, 1080), 640, info), cv::Size(480, 640));
+  EXPECT_FLOAT_EQ(info.gain, 640.0f / 1080.0f);
+  EXPECT_EQ(info.left, 80);
+  EXPECT_EQ(info.top, 0);
+  EXPECT_EQ(deploy::Letterbox::ScaledSize(cv::Size(1080, 810), 640, info), cv::Size(640, 480));
+  EXPECT_EQ(info.left, 0);
+  EXPECT_EQ(info.top, 80);
+  EXPECT_EQ(deploy::Letterbox::ScaledSize(cv::Size(640, 640), 640, info), cv::Size(640, 640));
+  EXPECT_FLOAT_EQ(info.gain, 1.0f);
+  EXPECT_EQ(info.left, 0);
+  EXPECT_EQ(info.top, 0);
+  EXPECT_EQ(deploy::Letterbox::ScaledSize(cv::Size(8, 5), 4, info), cv::Size(4, 2));
+  EXPECT_EQ(info.left, 0);
+  EXPECT_EQ(info.top, 1);
+
+  EXPECT_THROW((deploy::Letterbox::ScaledSize(cv::Size(0, 0), 640, info)), std::runtime_error);
+  EXPECT_THROW((deploy::Letterbox::ScaledSize(cv::Size(10, 10), 0, info)), std::runtime_error);
+  EXPECT_THROW((deploy::Letterbox::ScaledSize(cv::Size(1, 2000), 640, info)), std::runtime_error);
+  EXPECT_THROW((deploy::Letterbox::ScaledSize(cv::Size(2000, 1), 640, info)), std::runtime_error);
+  EXPECT_THROW((deploy::Letterbox::Resize(MakeUniform(2000, 1), 640, info)), std::runtime_error);
+}
+
 TEST(LetterboxTest, ResizeThrowsOnAnEmptyImageOrABadTarget) {
   deploy::LetterboxInfo info;
   EXPECT_THROW(deploy::Letterbox::Resize(cv::Mat(), 640, info), std::runtime_error);

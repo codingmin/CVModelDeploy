@@ -9,6 +9,7 @@
 #include "common/CommonDefine.h"
 #include "model/ModelHelper.h"
 #include "postprocess/Visualize.h"
+#include "preprocess/GpuLetterbox.h"
 #include "preprocess/Letterbox.h"
 
 namespace deploy {
@@ -76,6 +77,9 @@ YoloV8::YoloV8(const std::string& model_path, YoloV8Config config) : m_config(st
   if (m_num_classes == static_cast<int>(coco_labels.size())) {
     m_class_names.assign(coco_labels.begin(), coco_labels.end());
   }
+  if (m_config.gpu_preprocess) {
+    m_gpu_letterbox = std::make_unique<GpuLetterbox>(m_config.img_size);
+  }
   if (!m_config.save_dir.empty()) {
     std::filesystem::create_directories(m_config.save_dir);
   }
@@ -87,11 +91,16 @@ YoloV8::YoloV8(const std::string& model_path, YoloV8Config config) : m_config(st
 YoloV8::~YoloV8() = default;
 
 std::unique_ptr<FrameBase> YoloV8::PrepareFrame(const ImageInput& input) const {
-  const bool keep_image = !m_config.save_dir.empty();
+  const bool keep_image = m_config.gpu_preprocess || !m_config.save_dir.empty();
   cv::Mat image = ToCvMatBgr(input.image, keep_image);
   auto frame = std::make_unique<YoloV8Frame>();
   frame->source_id = input.source_id;
   frame->original_size = image.size();
+  if (m_config.gpu_preprocess) {
+    (void)Letterbox::ScaledSize(image.size(), m_config.img_size, frame->letterbox);
+    frame->image = std::move(image);
+    return frame;
+  }
   frame->blob = Letterbox::ToBlob(Letterbox::Resize(image, m_config.img_size, frame->letterbox));
   if (keep_image) {
     frame->image = std::move(image);
@@ -104,14 +113,21 @@ std::unique_ptr<ResultBase> YoloV8::RunFrame(FrameBase& frame) {
   if (typed == nullptr) {
     throw std::invalid_argument("YoloV8::RunFrame: expected YoloV8Frame");
   }
-  const std::span<const float> output = InferFloatSpan(m_model, typed->blob, m_input_shape);
+  std::span<const float> output;
+  if (m_config.gpu_preprocess) {
+    const TensorView input = m_model.DeviceInputView(0);
+    m_gpu_letterbox->Run(typed->image, input.data, m_model.Stream());
+    output = InferFloatSpan(m_model, input);
+  } else {
+    output = InferFloatSpan(m_model, typed->blob, m_input_shape);
+  }
   auto result = std::make_unique<YoloV8Result>();
   result->source_id = typed->source_id;
   result->detections =
       YoloDetect::Decode(output, m_num_classes, m_num_anchors, typed->letterbox,
                          typed->original_size, m_config.conf, m_config.iou, m_config.max_det);
   result->class_names = m_class_names;
-  if (!typed->image.empty()) {
+  if (!m_config.save_dir.empty()) {
     AppendNote(result->note,
                SaveAnnotated(m_config.save_dir, typed->source_id, [this, typed, &result] {
                  cv::Mat canvas = typed->image.clone();

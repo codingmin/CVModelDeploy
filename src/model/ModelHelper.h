@@ -23,6 +23,7 @@ std::vector<float> InferFloat(ModelDeploy& model, const std::vector<float>& blob
 // Spans the model's pinned output buffer, valid until the next inference on the model.
 std::span<const float> InferFloatSpan(ModelDeploy& model, const std::vector<float>& blob,
                                       const std::vector<int64_t>& shape);
+std::span<const float> InferFloatSpan(ModelDeploy& model, const TensorView& input);
 cv::Mat ToCvMatBgr(const ImageView& view, bool own_copy = false);
 void ValidateSaveDir(const std::filesystem::path& dir, const std::string& name = "save_dir");
 std::string SaveAnnotated(const std::filesystem::path& dir, const std::string& source_id,

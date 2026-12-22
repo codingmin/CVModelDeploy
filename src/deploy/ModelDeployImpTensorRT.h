@@ -32,6 +32,8 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
   std::vector<TensorInfo> OutputInfos() const override;
   bool LoadedFromCache() const override { return m_loaded_from_cache; }
   bool UsingCudaGraph() const override { return m_graph_exec != nullptr; }
+  cudaStream_t Stream() const override;
+  TensorView DeviceInputView(size_t index) const override;
   std::vector<Tensor> Inference(std::vector<TensorView> inputs) override;
   std::vector<TensorView> InferViews(std::vector<TensorView> inputs) override;
 
@@ -50,7 +52,7 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
   static void ReleaseBindings(std::vector<Binding>& bindings);
   void RequireLoaded(const std::string& context) const;
   void Enqueue(std::vector<TensorView>& inputs, const std::string& context);
-  void SubmitEager();
+  void SubmitInference();
   bool CaptureCudaGraph();
   void Warmup();
 

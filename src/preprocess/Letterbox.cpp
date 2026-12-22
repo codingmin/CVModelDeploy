@@ -12,6 +12,30 @@
 
 namespace deploy {
 
+cv::Size Letterbox::ScaledSize(const cv::Size& image, int target, LetterboxInfo& info) {
+  if (image.width <= 0 || image.height <= 0) {
+    throw std::runtime_error("Letterbox::ScaledSize: image is empty");
+  }
+  if (target < 1) {
+    throw std::runtime_error("Letterbox::ScaledSize: target must be >= 1, got " +
+                             std::to_string(target));
+  }
+  const double ratio = std::min(target / static_cast<double>(image.height),
+                                target / static_cast<double>(image.width));
+  const int new_w = static_cast<int>(std::nearbyint(image.width * ratio));
+  const int new_h = static_cast<int>(std::nearbyint(image.height * ratio));
+  if (new_w < 1 || new_h < 1) {
+    throw std::runtime_error("Letterbox::ScaledSize: image " + std::to_string(image.width) + "x" +
+                             std::to_string(image.height) + " scales down to " +
+                             std::to_string(new_w) + "x" + std::to_string(new_h) + " for target " +
+                             std::to_string(target));
+  }
+  info.gain = static_cast<float>(ratio);
+  info.left = static_cast<int>(std::nearbyint((target - new_w) / 2.0 - 0.1));
+  info.top = static_cast<int>(std::nearbyint((target - new_h) / 2.0 - 0.1));
+  return {new_w, new_h};
+}
+
 cv::Mat Letterbox::Resize(const cv::Mat& image, int target, LetterboxInfo& info) {
   if (image.empty()) {
     throw std::runtime_error("Letterbox::Resize: image is empty");
@@ -20,26 +44,18 @@ cv::Mat Letterbox::Resize(const cv::Mat& image, int target, LetterboxInfo& info)
     throw std::runtime_error("Letterbox::Resize: target must be >= 1, got " +
                              std::to_string(target));
   }
-  const double ratio =
-      std::min(target / static_cast<double>(image.rows), target / static_cast<double>(image.cols));
-  const int new_w = static_cast<int>(std::nearbyint(image.cols * ratio));
-  const int new_h = static_cast<int>(std::nearbyint(image.rows * ratio));
-  const int left = static_cast<int>(std::nearbyint((target - new_w) / 2.0 - 0.1));
-  const int top = static_cast<int>(std::nearbyint((target - new_h) / 2.0 - 0.1));
+  const cv::Size scaled = ScaledSize(image.size(), target, info);
 
   cv::Mat resized;
-  if (new_w != image.cols || new_h != image.rows) {
-    cv::resize(image, resized, cv::Size(new_w, new_h), 0, 0, cv::INTER_LINEAR);
+  if (scaled.width != image.cols || scaled.height != image.rows) {
+    cv::resize(image, resized, scaled, 0, 0, cv::INTER_LINEAR);
   } else {
     resized = image;
   }
-  info.gain = static_cast<float>(ratio);
-  info.left = left;
-  info.top = top;
 
   cv::Mat padded;
-  cv::copyMakeBorder(resized, padded, top, target - new_h - top, left, target - new_w - left,
-                     cv::BORDER_CONSTANT, cv::Scalar::all(114));
+  cv::copyMakeBorder(resized, padded, info.top, target - scaled.height - info.top, info.left,
+                     target - scaled.width - info.left, cv::BORDER_CONSTANT, cv::Scalar::all(114));
   return padded;
 }
 

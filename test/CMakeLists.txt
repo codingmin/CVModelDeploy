@@ -24,6 +24,7 @@ add_executable(CVModelDeployTests
   model/test_YoloV8.cpp
   postprocess/test_Visualize.cpp
   postprocess/test_YoloDetect.cpp
+  preprocess/test_GpuLetterbox.cpp
   preprocess/test_ImagePreprocess.cpp
   preprocess/test_Letterbox.cpp
 )

@@ -1,5 +1,5 @@
 
-整个推理过程做过九个优化，按时间顺序是：固定输入shape、warmup、多线程读取解码、FP16 推理、Decode argmax 改 class-major、输出零拷贝、engine 缓存、builder 优化等级可配、CUDA Graph。
+整个推理过程做过十个优化，按时间顺序是：固定输入shape、warmup、多线程读取解码、FP16 推理、Decode argmax 改 class-major、输出零拷贝、engine 缓存、builder 优化等级可配、CUDA Graph、GPU 预处理。
 
 | 优化 | 提交 | 解决的问题 | 效果 |
 |---|---|---|---|
@@ -12,6 +12,7 @@
 | 7、engine 缓存 | perf-yolov8 分支，2026-12-22 | 每次启动都从 onnx 构建 engine：yolov8n FP32 40 s、FP16 154 s | `YoloV8Detect` 启动 40.2 s -> 0.45 s（FP32）、154.1 s -> 0.34 s（FP16）；每帧耗时不变 |
 | 8、builder 优化等级可配 | perf-yolov8 分支，2026-12-22 | builder 默认等级 3 按 启发式 选 tactic，不一定是更快的 kernel（trtexec 实测 opt5 GPU 时间 -7%） | FP16 inference 阶段 1.78 -> 1.60 ms（min，-10%），整帧 2.82 -> 2.65 ms（median，-6%）；FP32 没有收益；默认仍为 3，`--opt-level 5` 按需打开 |
 | 9、CUDA Graph | perf-yolov8 分支，2026-12-22 | 177 个 kernel 逐个 launch，CPU launch 开销和 kernel 间空转约 0.12~0.16 ms | FP16 inference 阶段 1.63 -> 1.47 ms（min，-10%），整帧 2.65 -> 2.50（-5.5%）；FP32 整帧 -3.5%；结果与 enqueueV3 逐位相同 |
+| 10、GPU 预处理（opt-in） | perf-yolov8 分支，2026-12-22 | 预处理 0.72 ms 的单线程 CPU 工作 + 4.9 MB blob 拷进 pinned 再 H2D，这段时间 GPU 空转 | FP16 整帧 2.46 -> 1.57 ms/iter（-36%），FP32 3.32 -> 2.40（-28%）；blob 与 CPU 路径逐位相同，coco128 标签文件逐字节一致 |
 
 前三个优化有先后依赖：先让GPU算得快（优化1），再处理第一次推理慢（优化2）；GPU侧快了约50倍之后，CPU侧读图解码才暴露成新的瓶颈（优化3）。优化4起是 YOLOv8 在 Nsight 分析（[分析文档](/home/dai/Desktop/dai/docs/AI/CVModelDeploy-YOLOv8-Nsight瓶颈分析与优化方案-2026-12-21.md)）基础上按瓶颈逐项做的，下面逐项记录原理和实测。
 
@@ -196,3 +197,50 @@ FP16 下收益与 trtexec 的数字一致；FP32（TF32 强类型建网）没有
 与等级 5 叠加（FP16，model 模式，3 轮）：等级 5 + enqueueV3 整帧 2.58 / 2.61，等级 5 + graph 2.40 / 2.46，再省 0.14 ms。两档精度下节省的都是 0.12~0.16 ms，与分析文档预估的 launch gap 一致；GPU 纯计算时间不受影响，所以 FP32 整帧的相对收益更小。
 
 过程中踩的坑：第一版在 `cudaStreamEndCapture` 之后先把 graph 销毁再 `cudaGraphInstantiate`，报 `invalid argument`；用独立的 nvcc 小程序（纯 kernel、以及反序列化 ResNet50 engine 后捕获 `enqueueV3`）确认捕获和实例化本身都没问题，才定位到是自己的顺序错误。
+
+优化 10 为了让 GPU 预处理直接写显存的输入也能走 graph，把输入 H2D 从 graph 里拿出来放在 `cudaGraphLaunch` 之前单独提交，graph 只剩 `enqueueV3` + D2H；host 输入路径的耗时没有可见变化（见优化 10 末尾的对照）。
+
+### 10、GPU 预处理（opt-in，`--gpu-preprocess`）
+
+问题：优化 9 之后 FP16 整帧 2.46 ms，其中 inference 1.46（含 blob 拷进 pinned 和 H2D）、resize 0.28、toBlob 0.45、decode 0.27。resize 和 toBlob 是单线程的 OpenCV CPU 代码：`cv::resize` 对 810x1080 -> 480x640 做双线性插值，`ToBlob` 再把结果 BGR->RGB、转 float、逐像素除以 255 并按 CHW 重排进一块 4.9 MB 的 `vector`；`Enqueue` 又把这块 `vector` 拷进 pinned 缓冲（0.085 ms）再 H2D。这约 1 ms 里 GPU 完全空闲。分析文档 6.5 节的建议是把 letterbox 做成一个 CUDA kernel 直接写显存。
+
+原理：
+
+- 几何：`Letterbox::ScaledSize` 把缩放比例 / 取整 / 补边的计算抽出来，CPU 的 `cv::resize` 和 GPU kernel 用同一套数字，`LetterboxInfo` 不变，后处理不用改。
+- 数值：要和 CPU 路径逐位相同，kernel 必须复刻 OpenCV 4.6 `cv::resize` INTER_LINEAR CV_8U 的整数算法（读源码确认，Ubuntu 的包没有编 IPP）：横纵各一组定点系数 `saturate_cast<short>(alpha * 2048)`，水平 `H = S[sx] * c0 + S[sx+1] * c1`（32 位整数精确），垂直 `((b0 * (H0 >> 4) >> 16) + (b1 * (H1 >> 4) >> 16) + 2) >> 2`，边界按 OpenCV 的方式钳位（`fx < 0` 时取 0，`sx + 1 >= w` 时取最后一列，垂直方向对行号钳位）。系数表在 CPU 上按源图尺寸算好（尺寸不变时复用），和图像一起写进 pinned 缓冲，一次 H2D；kernel 一个线程写一个输出像素，顺带做 BGR->RGB、`/255.0f`（nvcc 默认 `--prec-div=true`，和 x86 的 IEEE 除法结果一致）、HWC->CHW，补边写 `114 / 255`。
+- 接口：`TensorView::on_device = true` 表示输入是显存；`ModelDeploy::DeviceInputView(i)` 返回第 i 个 engine 输入的 device 缓冲视图，`ModelDeploy::Stream()` 给出推理 stream，让预处理 kernel 排在 graph 前面、同一帧内顺序执行。`Enqueue` 对设备输入跳过 pinned 中转和 H2D（指针不是 engine 自己的缓冲时补一次 D2D）。为此 H2D 从 graph 里拿出来放在 `cudaGraphLaunch` 之前提交，graph 只剩 `enqueueV3` + D2H。
+- `YoloV8Config::gpu_preprocess`（默认 false）：`PrepareFrame` 只算几何并把原图放进帧里（GPU 预处理在消费端做，帧要持有自己的像素，所以有一次 clone，0.06 ms），`RunFrame` 调 `GpuLetterbox::Run` 后 `InferViews(device_view)`。
+
+改动：`preprocess/GpuLetterbox.{h,cpp,cu}` + `GpuLetterboxKernel.cuh`，`Letterbox::ScaledSize`，`TensorView::on_device`，`ModelDeploy::Stream / DeviceInputView`（后端接口同步），`ModelHelper::InferFloatSpan(TensorView)` 重载，`YoloV8Config::gpu_preprocess`，`YoloV8Detect --gpu-preprocess`；CMake 工程启用 CUDA 语言（nvcc，`CMAKE_CUDA_ARCHITECTURES` 默认 `native`），preprocess 库链接共享 cudart。
+
+验证：
+
+- `GpuLetterboxTest`：18 种源图尺寸 x 3 种目标边长（放大、缩小、整数倍、1 像素宽 / 高、4K、退化尺寸）与 `cv::resize + ToBlob` 逐字节相同；bus.jpg 和 padded step 的 Mat；缓冲从 64x64 涨到 4K 再回来不残留上一张的像素；非法参数抛异常。
+- `YoloV8Test.GpuPreprocessMatchesTheCpuPathDetections`：4 种输入（BGR、RGB、裁剪 ROI、纯色小图）两条路径的检测框逐字段 `FLOAT_EQ`，不配 save_dir 时 note 为空、不写任何文件。
+- `DeviceInputViewSkipsTheHostCopyAndMatchesHostInputs`：graph 和 enqueueV3 两条路径下设备输入与 host 输入的 logits 逐位相同（也证明 graph 回放不再拿陈旧的 pinned 内容覆盖 device 输入）。
+- coco128：`--gpu-preprocess` 的 128 个标签文件与默认路径 `diff -r` 为空（FP32 / FP16），对 Ultralytics 参考的数字与上一步完全一样（FP32 匹配 648 / 漏 1，mAP50 0.480；FP16 匹配 642 / 漏 7 / 多 2，mAP50 0.483）。
+
+实测（ms/iter，min / median，每档 3 轮，同一时间窗内 CPU / GPU 预处理交替；FP16 + CUDA Graph + 等级 3 除非注明）：
+
+| 档 | CPU 预处理 | GPU 预处理 | 变化 |
+|---|---|---|---|
+| stage：预处理（resize + toBlob / gpu_letterbox） | 0.72 / 0.73 | 0.084 / 0.085 | -0.64，-88% |
+| stage：inference | 1.46 / 1.46 | 1.21 / 1.21 | -0.25，-17%（省掉 blob 拷进 pinned 和 H2D） |
+| stage：整帧 | 2.46 / 2.46 | 1.57 / 1.57 | -0.89，-36% |
+| model：PrepareFrame | 0.69 / 0.71 | 0.060 / 0.066 | -0.64 |
+| model：RunFrame | 1.71 / 1.73 | 1.55 / 1.56 | -0.16，-9% |
+| model：整帧 | 2.41 / 2.44 | 1.61 / 1.63 | -0.80，-33% |
+| FP32 stage：整帧 | 3.32 / 3.34 | 2.39 / 2.40 | -0.93，-28% |
+| FP32 model：整帧 | 3.31 / 3.32 | 2.47 / 2.48 | -0.84，-25% |
+
+host 输入路径（H2D 移到 graph 之外）没有可见回退：CPU 预处理这一列与优化 9 之后的记录（FP16 stage inference 1.47 / 1.53、整帧 2.50 / 2.52，FP16 model 整帧 2.49 / 2.49，FP32 model 整帧 3.32 / 3.34）在 ±3% 抖动内一致。
+
+剩下的 1.57 ms 里：`gpu_letterbox` 的 0.085 ms 是 CPU 把 2.6 MB 的图写进 pinned 缓冲加一次 H2D 的调用开销（kernel 在 GPU 上执行，时间算在 inference 的同步等待里），inference 1.21 是模型本身（trtexec FP16 约 0.86 ms）+ 2.8 MB 的 D2H + 同步，decode 0.27。GPU 预处理没有改 decode，两档精度下 decode 都是 0.27 / 0.28。
+
+过程中踩的坑：
+
+1. `-lineinfo` 是 nvcc 的选项（单横线），要用 `$<$<COMPILE_LANGUAGE:CUDA>:->` 只给 nvcc，传给 gcc 会报 unrecognized command-line option。
+2. `YoloV8.h` 直接 include `GpuLetterbox.h`（里面有 `cuda_runtime.h`）后，`YoloV8Detect` 这类只用 g++ 编译的目标找不到 CUDA 头；头文件里改回前向声明 `class GpuLetterbox;`，include 留在 .cpp。`ModelDeploy.h` 保持不包含 CUDA 头，`cudaStream_t` 用和 CUDA 头文件相同的前向声明。
+3. 退化尺寸：1x300 的图缩到 4x4 时 `cv::resize` 自己 assert（`inv_scale_x > 0`），`ScaledSize` 对缩放后任一边 < 1 的情况显式抛 `runtime_error`，CPU / GPU 两边行为一致。
+4. 帧里带图之后，`RunFrame` 原来"image 非空就存图"的判断不再等价于"配了 save_dir"：GPU 模式下不配 save_dir 也会把画框的 jpg 写进当前目录（单测在仓库根目录留下 4 张、driver 在 profiling 目录留下 1 张、`YoloV8Detect` 跑 coco128 在 build 目录留下 128 张），改成按 `save_dir` 判断，单测加了 note 为空的断言。
+5. 一个进程里不能有两份静态 cudart（各自持有一份运行时状态），preprocess 库改为链接共享 `libcudart`；deploy 库的静态 cudart 和 TensorRT 带进来的共享 cudart 本来就共存。

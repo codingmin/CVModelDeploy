@@ -458,24 +458,28 @@ void ModelDeployImpTensorRT::Enqueue(std::vector<TensorView>& inputs, const std:
   for (size_t i = 0; i < m_inputs.size(); ++i) {
     const Binding& binding = m_inputs[i];
     const size_t bytes = binding.count * SizeOf(binding.info.dtype);
+    if (inputs[i].on_device) {
+      if (inputs[i].data != binding.device) {
+        CVMODELDEPLOY_CUDA_CHECK(cudaMemcpyAsync(binding.device, inputs[i].data, bytes,
+                                                 cudaMemcpyDeviceToDevice, m_stream));
+      }
+      continue;
+    }
     if (inputs[i].data != binding.host) {
       std::memcpy(binding.host, inputs[i].data, bytes);
     }
+    CVMODELDEPLOY_CUDA_CHECK(
+        cudaMemcpyAsync(binding.device, binding.host, bytes, cudaMemcpyHostToDevice, m_stream));
   }
   if (m_graph_exec) {
     CVMODELDEPLOY_CUDA_CHECK(cudaGraphLaunch(m_graph_exec, m_stream));
   } else {
-    SubmitEager();
+    SubmitInference();
   }
   CVMODELDEPLOY_CUDA_CHECK(cudaStreamSynchronize(m_stream));
 }
 
-void ModelDeployImpTensorRT::SubmitEager() {
-  for (const Binding& binding : m_inputs) {
-    const size_t bytes = binding.count * SizeOf(binding.info.dtype);
-    CVMODELDEPLOY_CUDA_CHECK(
-        cudaMemcpyAsync(binding.device, binding.host, bytes, cudaMemcpyHostToDevice, m_stream));
-  }
+void ModelDeployImpTensorRT::SubmitInference() {
   if (!m_context->enqueueV3(m_stream)) {
     throw std::runtime_error("ModelDeployImpTensorRT: enqueueV3 failed");
   }
@@ -484,6 +488,22 @@ void ModelDeployImpTensorRT::SubmitEager() {
     CVMODELDEPLOY_CUDA_CHECK(
         cudaMemcpyAsync(binding.host, binding.device, bytes, cudaMemcpyDeviceToHost, m_stream));
   }
+}
+
+cudaStream_t ModelDeployImpTensorRT::Stream() const {
+  RequireLoaded("Stream");
+  return m_stream;
+}
+
+TensorView ModelDeployImpTensorRT::DeviceInputView(size_t index) const {
+  RequireLoaded("DeviceInputView");
+  if (index >= m_inputs.size()) {
+    throw std::out_of_range("ModelDeployImpTensorRT::DeviceInputView: input index " +
+                            std::to_string(index) + " is out of range, the model has " +
+                            std::to_string(m_inputs.size()) + " input(s)");
+  }
+  const Binding& binding = m_inputs[index];
+  return {binding.info.dtype, binding.info.shape, binding.device, true};
 }
 
 bool ModelDeployImpTensorRT::CaptureCudaGraph() {
@@ -497,7 +517,7 @@ bool ModelDeployImpTensorRT::CaptureCudaGraph() {
   bool captured = true;
   std::string reason;
   try {
-    SubmitEager();
+    SubmitInference();
   } catch (const std::exception& e) {
     captured = false;
     reason = e.what();
