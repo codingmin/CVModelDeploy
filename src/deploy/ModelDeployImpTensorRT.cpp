@@ -54,19 +54,17 @@ DType ToDType(nvinfer1::DataType dtype, const std::string& tensor_name) {
   throw std::runtime_error("ModelDeployImpTensorRT: unsupported dtype of io tensor " + tensor_name);
 }
 
-void CheckInput(const TensorInfo& info, const TensorView& view) {
+void CheckInput(const TensorInfo& info, const TensorView& view, const std::string& context) {
+  const std::string prefix = "ModelDeployImpTensorRT::" + context + ": input \"" + info.name + "\"";
   if (view.data == nullptr) {
-    throw std::runtime_error("ModelDeployImpTensorRT::Inference: input \"" + info.name +
-                             "\" has null data");
+    throw std::runtime_error(prefix + " has null data");
   }
   if (view.dtype != info.dtype) {
-    throw std::runtime_error("ModelDeployImpTensorRT::Inference: input \"" + info.name +
-                             "\" dtype mismatch: expect " + ToString(info.dtype) + ", got " +
+    throw std::runtime_error(prefix + " dtype mismatch: expect " + ToString(info.dtype) + ", got " +
                              ToString(view.dtype));
   }
   if (view.shape != info.shape) {
-    throw std::runtime_error("ModelDeployImpTensorRT::Inference: input \"" + info.name +
-                             "\" shape mismatch: expect " + ToString(info.shape) + ", got " +
+    throw std::runtime_error(prefix + " shape mismatch: expect " + ToString(info.shape) + ", got " +
                              ToString(view.shape));
   }
 }
@@ -334,7 +332,7 @@ void ModelDeployImpTensorRT::Warmup() {
 
   const auto start_time = std::chrono::steady_clock::now();
   for (int i = 0; i < kWarmupRuns; ++i) {
-    (void)Inference(inputs);
+    (void)InferViews(inputs);
   }
   const double elapsed_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_time)
@@ -343,22 +341,22 @@ void ModelDeployImpTensorRT::Warmup() {
             << " ms" << std::endl;
 }
 
-std::vector<Tensor> ModelDeployImpTensorRT::Inference(std::vector<TensorView> inputs) {
-  RequireLoaded("Inference");
+void ModelDeployImpTensorRT::Enqueue(std::vector<TensorView>& inputs, const std::string& context) {
+  RequireLoaded(context);
   int current_device_id = 0;
   CVMODELDEPLOY_CUDA_CHECK(cudaGetDevice(&current_device_id));
   if (current_device_id != m_device_id) {
-    throw std::runtime_error("ModelDeployImpTensorRT::Inference: GPU id mismatch: expect " +
+    throw std::runtime_error("ModelDeployImpTensorRT::" + context + ": GPU id mismatch: expect " +
                              std::to_string(m_device_id) + ", current " +
                              std::to_string(current_device_id));
   }
   if (inputs.size() != m_inputs.size()) {
-    throw std::runtime_error("ModelDeployImpTensorRT::Inference: input count mismatch: expect " +
-                             std::to_string(m_inputs.size()) + ", got " +
-                             std::to_string(inputs.size()));
+    throw std::runtime_error("ModelDeployImpTensorRT::" + context +
+                             ": input count mismatch: expect " + std::to_string(m_inputs.size()) +
+                             ", got " + std::to_string(inputs.size()));
   }
   for (size_t i = 0; i < m_inputs.size(); ++i) {
-    CheckInput(m_inputs[i].info, inputs[i]);
+    CheckInput(m_inputs[i].info, inputs[i], context);
   }
 
   for (size_t i = 0; i < m_inputs.size(); ++i) {
@@ -371,7 +369,7 @@ std::vector<Tensor> ModelDeployImpTensorRT::Inference(std::vector<TensorView> in
         cudaMemcpyAsync(binding.device, binding.host, bytes, cudaMemcpyHostToDevice, m_stream));
   }
   if (!m_context->enqueueV3(m_stream)) {
-    throw std::runtime_error("ModelDeployImpTensorRT::Inference: enqueueV3 failed");
+    throw std::runtime_error("ModelDeployImpTensorRT::" + context + ": enqueueV3 failed");
   }
   for (const Binding& binding : m_outputs) {
     const size_t bytes = binding.count * SizeOf(binding.info.dtype);
@@ -379,18 +377,30 @@ std::vector<Tensor> ModelDeployImpTensorRT::Inference(std::vector<TensorView> in
         cudaMemcpyAsync(binding.host, binding.device, bytes, cudaMemcpyDeviceToHost, m_stream));
   }
   CVMODELDEPLOY_CUDA_CHECK(cudaStreamSynchronize(m_stream));
+}
 
+std::vector<Tensor> ModelDeployImpTensorRT::Inference(std::vector<TensorView> inputs) {
+  Enqueue(inputs, "Inference");
   std::vector<Tensor> outputs;
   outputs.reserve(m_outputs.size());
   for (const Binding& binding : m_outputs) {
-    const size_t bytes = binding.count * SizeOf(binding.info.dtype);
     Tensor tensor;
     tensor.dtype = binding.info.dtype;
     tensor.shape = binding.info.shape;
-    tensor.data.assign(binding.host, binding.host + bytes);
+    tensor.data.assign(binding.host, binding.host + binding.count * SizeOf(binding.info.dtype));
     outputs.push_back(std::move(tensor));
   }
   return outputs;
+}
+
+std::vector<TensorView> ModelDeployImpTensorRT::InferViews(std::vector<TensorView> inputs) {
+  Enqueue(inputs, "InferViews");
+  std::vector<TensorView> views;
+  views.reserve(m_outputs.size());
+  for (const Binding& binding : m_outputs) {
+    views.push_back({binding.info.dtype, binding.info.shape, binding.host});
+  }
+  return views;
 }
 
 }

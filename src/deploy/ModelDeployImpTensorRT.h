@@ -31,6 +31,7 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
   std::vector<TensorInfo> InputInfos() const override;
   std::vector<TensorInfo> OutputInfos() const override;
   std::vector<Tensor> Inference(std::vector<TensorView> inputs) override;
+  std::vector<TensorView> InferViews(std::vector<TensorView> inputs) override;
 
  private:
   struct Binding {
@@ -45,6 +46,7 @@ class ModelDeployImpTensorRT : public ModelDeployImpBase {
   void InitInferenceResources(nvinfer1::ICudaEngine& engine);
   static void ReleaseBindings(std::vector<Binding>& bindings);
   void RequireLoaded(const std::string& context) const;
+  void Enqueue(std::vector<TensorView>& inputs, const std::string& context);
   void Warmup();
 
   std::shared_ptr<nvinfer1::ILogger> m_logger = std::make_shared<MyLogger>();

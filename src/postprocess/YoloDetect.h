@@ -1,6 +1,7 @@
 #ifndef CVMODELDEPLOY_YOLO_DETECT_H_
 #define CVMODELDEPLOY_YOLO_DETECT_H_
 
+#include <span>
 #include <vector>
 
 #include <opencv2/core.hpp>
@@ -25,7 +26,7 @@ class YoloDetect {
 
   YoloDetect() = delete;
 
-  static std::vector<Detection> Decode(const std::vector<float>& output, int num_classes,
+  static std::vector<Detection> Decode(std::span<const float> output, int num_classes,
                                        int num_anchors, const LetterboxInfo& letterbox,
                                        cv::Size original_size, float conf_threshold,
                                        float iou_threshold, int max_det);

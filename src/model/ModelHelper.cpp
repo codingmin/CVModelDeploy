@@ -53,6 +53,17 @@ std::vector<float> InferFloat(ModelDeploy& model, const std::vector<float>& blob
   return FromTensor<float>(outputs.front());
 }
 
+std::span<const float> InferFloatSpan(ModelDeploy& model, const std::vector<float>& blob,
+                                      const std::vector<int64_t>& shape) {
+  const std::vector<TensorView> outputs = model.InferViews({MakeTensorView(blob, shape)});
+  if (outputs.size() != 1 || outputs.front().dtype != DType::kF32 ||
+      outputs.front().data == nullptr) {
+    throw std::runtime_error("this example needs a model with one f32 output tensor");
+  }
+  const TensorView& output = outputs.front();
+  return {static_cast<const float*>(output.data), NumElements(output.shape)};
+}
+
 cv::Mat ToCvMatBgr(const ImageView& view, bool own_copy) {
   if (view.data == nullptr) {
     throw std::invalid_argument("ImageView: data is null");

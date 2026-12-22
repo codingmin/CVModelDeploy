@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <iomanip>
 #include <sstream>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -12,7 +13,7 @@ namespace deploy {
 
 namespace {
 
-void CheckArguments(const std::vector<float>& output, int num_classes, int num_anchors,
+void CheckArguments(std::span<const float> output, int num_classes, int num_anchors,
                     float conf_threshold, float iou_threshold, int max_det) {
   if (num_classes < 1 || num_anchors < 1) {
     throw std::invalid_argument("YoloDetect::Decode: num_classes and num_anchors must be >= 1");
@@ -34,7 +35,7 @@ void CheckArguments(const std::vector<float>& output, int num_classes, int num_a
   }
 }
 
-std::vector<Detection> SelectCandidates(const std::vector<float>& output, int num_classes,
+std::vector<Detection> SelectCandidates(std::span<const float> output, int num_classes,
                                         int num_anchors, float conf_threshold) {
   const float* boxes = output.data();
   const float* scores = output.data() + static_cast<size_t>(YoloDetect::kBoxRows) * num_anchors;
@@ -111,7 +112,7 @@ void MapToOriginal(std::vector<Detection>& detections, const LetterboxInfo& lett
 
 }
 
-std::vector<Detection> YoloDetect::Decode(const std::vector<float>& output, int num_classes,
+std::vector<Detection> YoloDetect::Decode(std::span<const float> output, int num_classes,
                                           int num_anchors, const LetterboxInfo& letterbox,
                                           cv::Size original_size, float conf_threshold,
                                           float iou_threshold, int max_det) {

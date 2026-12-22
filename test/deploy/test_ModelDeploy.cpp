@@ -36,6 +36,13 @@ TEST(ModelDeployTest, InferenceBeforeLoadModelThrows) {
   EXPECT_NE(message.find("engine is not built yet"), std::string::npos);
 }
 
+TEST(ModelDeployTest, InferViewsBeforeLoadModelThrows) {
+  deploy::ModelDeploy model;
+  const std::string message =
+      CatchRuntimeError([&] { (void)model.InferViews(std::vector<deploy::TensorView>{}); });
+  EXPECT_NE(message.find("engine is not built yet"), std::string::npos);
+}
+
 TEST(ModelDeployTest, InputInfosBeforeLoadModelThrows) {
   deploy::ModelDeploy model;
   const std::string message = CatchRuntimeError([&] { (void)model.InputInfos(); });

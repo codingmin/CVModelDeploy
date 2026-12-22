@@ -50,27 +50,27 @@ CVModelDeploy/
 │   ├── postprocess/               # 结果后处理 -> libcvmodeldeploy_postprocess.so; 声明在 .h, 实现在 .cpp (不是模板); 依赖 OpenCV
 │   │   ├── CMakeLists.txt         # 共享库 cvmodeldeploy_postprocess
 │   │   ├── YoloDetect.h           # YoloDetect 类声明 (静态函数) 和 Detection
-│   │   ├── YoloDetect.cpp         # YoloDetect: Decode 把 YOLOv8 检测头的输出 [1, 4 + classes, anchors] 解成 Detection 列表 (原图像素坐标 xyxy + 分数 + 类别下标), 阈值过滤和 NMS 规则与 Ultralytics 一致; ToLabelFile 把结果转成 Ultralytics save_txt 格式的标签文本 (class cx cy w h conf, 归一化, 5 位小数)
+│   │   ├── YoloDetect.cpp         # YoloDetect: Decode 把 YOLOv8 检测头的输出 [1, 4 + classes, anchors] 解成 Detection 列表 (原图像素坐标 xyxy + 分数 + 类别下标), 输入是 std::span<const float>, 可以直接指向模型 pinned 输出缓冲; argmax 按 class 行顺序扫 (class-major), 阈值过滤和 NMS 规则与 Ultralytics 一致; ToLabelFile 把结果转成 Ultralytics save_txt 格式的标签文本 (class cx cy w h conf, 归一化, 5 位小数)
 │   │   ├── Visualize.h            # Visualize 类声明 (静态函数)
 │   │   └── Visualize.cpp          # Visualize: 画检测框和标签 (DrawDetections / DrawLabel), 类别配色 (ClassColor), 标签文本 (FormatLabel)
 │   ├── model/                     # 模型库 -> libcvmodeldeploy_model.so: 统一接口 IModel, 每个模型一个类; 依赖 deploy / preprocess / postprocess 三个库
 │   │   ├── CMakeLists.txt         # 共享库 cvmodeldeploy_model
 │   │   ├── IModel.h               # PixelFormat / ImageView / ImageInput、纯接口基类 FrameBase / ResultBase、IModel 抽象类 (PrepareFrame / RunFrame); 只依赖标准库
 │   │   ├── IModel.cpp             # FrameBase / ResultBase / IModel 三个析构函数的定义 (vtable 和 RTTI 留在库里)
-│   │   ├── ModelHelper.h          # 库内部函数声明: RequireImageInput / RequireClassOutputShape / RequireDetectionOutputShape / InferFloat / ToCvMatBgr / ValidateSaveDir / SaveAnnotated / SaveText (不对外)
-│   │   ├── ModelHelper.cpp        # 输入输出形状校验、一次前向 (MakeTensorView -> Inference -> FromTensor<float>)、ImageView 转 BGR Mat (零拷贝/深拷贝、RGB2BGR、padded step)、存图 (默认 .jpg、不覆盖已有文件)、存标签文本 (<stem>.txt、不覆盖已有文件)
+│   │   ├── ModelHelper.h          # 库内部函数声明: RequireImageInput / RequireClassOutputShape / RequireDetectionOutputShape / InferFloat / InferFloatSpan / ToCvMatBgr / ValidateSaveDir / SaveAnnotated / SaveText (不对外)
+│   │   ├── ModelHelper.cpp        # 输入输出形状校验、一次前向 (InferFloat: MakeTensorView -> Inference -> FromTensor<float> 拷出结果; InferFloatSpan: MakeTensorView -> InferViews, 返回指向模型 pinned 输出的 span, 下一次推理前有效)、ImageView 转 BGR Mat (零拷贝/深拷贝、RGB2BGR、padded step)、存图 (默认 .jpg、不覆盖已有文件)、存标签文本 (<stem>.txt、不覆盖已有文件)
 │   │   ├── ResNet50.h             # ResNet50Config / ResNet50Frame / ResNet50Result / ResNet50 类声明
 │   │   ├── ResNet50.cpp           # ResNet50: 构造时校验参数并加载模型, 输出必须是 [1, 1000]; PrepareFrame = ImageView 转 BGR + ImagePreprocess 预处理, RunFrame = 推理 -> 取最大分量 -> 类名
 │   │   ├── YoloV8.h               # YoloV8Config (img_size / conf / iou / max_det / precision / save_dir / save_txt_dir) / YoloV8Frame / YoloV8Result / YoloV8 类声明
-│   │   └── YoloV8.cpp             # YoloV8: 构造时校验参数并加载模型 (precision 透传给 ModelDeploy::LoadModel), 输出必须是 [1, 4 + 类别数, anchor 数]; PrepareFrame = ImageView 转 BGR + Letterbox 预处理, RunFrame = 推理 -> YoloDetect::Decode -> 按 save_dir / save_txt_dir 存图 / 存标签
+│   │   └── YoloV8.cpp             # YoloV8: 构造时校验参数并加载模型 (precision 透传给 ModelDeploy::LoadModel), 输出必须是 [1, 4 + 类别数, anchor 数]; PrepareFrame = ImageView 转 BGR + Letterbox 预处理, RunFrame = 推理 (InferFloatSpan 零拷贝读 pinned 输出) -> YoloDetect::Decode -> 按 save_dir / save_txt_dir 存图 / 存标签
 │   └── deploy/                    # 模型部署 -> libcvmodeldeploy_deploy.so (不依赖 OpenCV; 包含 core 和 Tensor 的头文件)
 │       ├── CMakeLists.txt         # 共享库 cvmodeldeploy_deploy: 头文件路径 src 和 Threads 由这里传给单测和应用层
 │       ├── Tensor.h               # Tensor 接口 (只有头文件): DType、TensorInfo、TensorView、Tensor、MakeTensorView、FromTensor
-│       ├── ModelDeploy.h          # 对外唯一入口 (PIMPL): Precision (kFP32 / kFP16) 与 ModelDeploy 类, 不包含 OpenCV / TensorRT / CUDA 头
-│       ├── ModelDeploy.cpp        # ModelDeploy 实现: 构造时创建 TensorRT 后端, 4 个方法原样转发
-│       ├── ModelDeployImpBase.h   # 后端纯接口: LoadModel (model_path / input_shapes / precision) / InputInfos / OutputInfos / Inference
+│       ├── ModelDeploy.h          # 对外唯一入口 (PIMPL): Precision (kFP32 / kFP16) 与 ModelDeploy 类, 不包含 OpenCV / TensorRT / CUDA 头; Inference 返回持有数据的 Tensor, InferViews 返回指向 pinned 输出缓冲的 TensorView (下一次 Inference / InferViews 前有效, 省掉输出拷贝)
+│       ├── ModelDeploy.cpp        # ModelDeploy 实现: 构造时创建 TensorRT 后端, 5 个方法原样转发
+│       ├── ModelDeployImpBase.h   # 后端纯接口: LoadModel (model_path / input_shapes / precision) / InputInfos / OutputInfos / Inference / InferViews
 │       ├── ModelDeployImpTensorRT.h
-│       └── ModelDeployImpTensorRT.cpp  # TensorRT 后端: onnx 解析与构建 (FP32 用 kSTRONGLY_TYPED 建网, 精度严格等于 onnx; FP16 用弱类型建网 + kFP16 builder flag, I/O 张量保持 F32, 内部层由 builder 选 FP16 / FP32 tactic)、按 I/O 张量枚举并分配缓冲、推理 (加载时记住当前 GPU, 推理前校验当前 GPU 与加载时的一致)
+│       └── ModelDeployImpTensorRT.cpp  # TensorRT 后端: onnx 解析与构建 (FP32 用 kSTRONGLY_TYPED 建网, 精度严格等于 onnx; FP16 用弱类型建网 + kFP16 builder flag, I/O 张量保持 F32, 内部层由 builder 选 FP16 / FP32 tactic)、按 I/O 张量枚举并分配缓冲、推理 (加载时记住当前 GPU, 推理前校验当前 GPU 与加载时的一致; Enqueue 共用校验 / H2D / enqueueV3 / D2H, Inference 把 pinned 输出拷进 Tensor, InferViews 直接返回 pinned 输出的视图)
 ├── test/                          # gtest 单元测试, 全部用例编进一个可执行文件 CVModelDeployTests; 子目录与 src/ 一一对应, 文件名 = test_ + 被测文件名 (标签表用表名)
 │   ├── CMakeLists.txt             # 测试构建: 一个可执行目标 + ctest 注册
 │   ├── main.cpp                   # 测试入口: InitGoogleTest + RUN_ALL_TESTS
@@ -87,8 +87,8 @@ CVModelDeploy/
 │   │   ├── test_PipeProducer.cpp  # PipeProducer: 入队与跳过、WaitStop 重抛首个异常、析构中止语义、管道已关闭时跳过任务、自定义队列类型
 │   │   └── test_ThreadPool.cpp    # ThreadPool: WaitStop 跑完已排队任务、重抛最早提交的任务异常且只抛一次、之后 Submit 抛异常、并发 Submit 压力、析构
 │   ├── deploy/
-│   │   ├── test_ModelDeploy.cpp   # ModelDeploy 门面 (真实后端, 加载之前的调用, 不需要 GPU): 各方法抛异常、非法 precision 在加载前被拒绝、Precision 文本
-│   │   ├── test_ModelDeployImpTensorRT.cpp # TensorRT 后端真机端到端: 单张/串行/流水线批量、LoadModel 与 input_shapes 校验、非法 precision、FP16 加载 (I/O 仍为 F32, 与 FP32 结果 top-1 一致且逐项误差在上限内)、InputInfos/OutputInfos、Inference 返回的 Tensor 结构、错误输入 (需 GPU; 模型路径经 CVMODELDEPLOY_ONNX_MODEL 传入, 未设置自动跳过; 每次运行从 onnx 构建 3 次 engine; 多卡用例单卡机器自动跳过)
+│   │   ├── test_ModelDeploy.cpp   # ModelDeploy 门面 (真实后端, 加载之前的调用, 不需要 GPU): 各方法 (含 InferViews) 抛异常、非法 precision 在加载前被拒绝、Precision 文本
+│   │   ├── test_ModelDeployImpTensorRT.cpp # TensorRT 后端真机端到端: 单张/串行/流水线批量、LoadModel 与 input_shapes 校验、非法 precision、FP16 加载 (I/O 仍为 F32, 与 FP32 结果 top-1 一致且逐项误差在上限内)、InputInfos/OutputInfos、Inference 返回的 Tensor 结构、InferViews 与 Inference 结果一致 / 视图复用同一块 pinned 缓冲 (下一次调用后内容被覆盖) / 错误输入、错误输入 (需 GPU; 模型路径经 CVMODELDEPLOY_ONNX_MODEL 传入, 未设置自动跳过; 每次运行从 onnx 构建 3 次 engine; 多卡用例单卡机器自动跳过)
 │   │   └── test_Tensor.cpp        # Tensor: 各 dtype 的字节宽度、shape 描述与元素个数、MakeTensorView 借用调用方缓冲、FromTensor 往返与 dtype 不匹配
 │   ├── model/
 │   │   ├── test_ModelHelper.cpp   # ModelHelper: ImageView/ImageInput 默认值、ToCvMatBgr (kBGR8 零拷贝与深拷贝、kRGB8 转 BGR、padded step、非法视图校验)、save_dir 校验、存图默认补 .jpg / 不覆盖已有文件 / 拒绝非法 source_id、存标签文本 (命名 / 不覆盖 / 非法 source_id / 不可写目录)、加载前 RequireImageInput 抛异常、分类/检测输出形状校验 RequireClassOutputShape / RequireDetectionOutputShape (不需要 GPU)
@@ -96,7 +96,7 @@ CVModelDeploy/
 │   │   └── test_YoloV8.cpp        # YoloV8: 配置默认值、结果文本 (0 / 1 / 多个目标、含/不含 source_id、含 note、坐标取整)、构造参数校验 (img_size / conf / iou / max_det 的临界值和 NaN、非法 precision)、save_dir / save_txt_dir 指向文件、模型文件不存在 (不需要 GPU); 真机端到端 PrepareFrame / RunFrame (kBGR8 / kRGB8 / padded step / 空 source_id / 非法输入)、错误的帧类型、批量、--save-txt 端到端、FP16 与 FP32 的检测框逐项对照 (坐标 3 px / 分数 0.03 以内) (需 GPU, 模型路径经 CVMODELDEPLOY_YOLO_ONNX 传入, 未设置自动跳过)
 │   ├── postprocess/
 │   │   ├── test_Visualize.cpp     # Visualize: 配色循环、标签文本、标签不出图、超宽文本缩小、白色文字、小数坐标取整、越界框裁剪、空图异常 (不需要 GPU)
-│   │   └── test_YoloDetect.cpp    # YoloDetect: 取最大类别、置信度和 IoU 的边界、同类/跨类抑制、排序、max_det、max_nms 上限、letterbox 还原与裁剪、参数校验、ToLabelFile 文本格式 (不需要 GPU); 真机端到端用例对照 Ultralytics 的参考框 (需 GPU, 模型路径经 CVMODELDEPLOY_YOLO_ONNX 传入, 未设置自动跳过)
+│   │   └── test_YoloDetect.cpp    # YoloDetect: 取最大类别 (最高分在任意一行、多类并列取最小下标、单类别输出)、span 输入 (大缓冲中的子区间、长度不符)、置信度和 IoU 的边界、同类/跨类抑制、排序、max_det、max_nms 上限、letterbox 还原与裁剪、参数校验、ToLabelFile 文本格式 (不需要 GPU); 真机端到端用例对照 Ultralytics 的参考框 (需 GPU, 模型路径经 CVMODELDEPLOY_YOLO_ONNX 传入, 未设置自动跳过)
 │   └── preprocess/
 │       ├── test_ImagePreprocess.cpp # ImagePreprocess: BGR->RGB/CHW 布局、ImageNet 归一化、坏路径异常 (不需要 GPU)
 │       └── test_Letterbox.cpp     # Letterbox: 等比缩放与补边位置、奇数像素归哪一侧、放大/缩小、缩放尺寸取整 (四舍六入五取偶)、线性插值、ToBlob 的 RGB/CHW/255、非连续 Mat、空图和坏参数异常 (不需要 GPU)

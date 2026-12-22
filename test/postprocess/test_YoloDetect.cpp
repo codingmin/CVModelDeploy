@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -350,6 +351,36 @@ TEST(YoloDetectTest, DecodeThrowsOnMismatchedSizesAndArguments) {
                                           kConf, kIou, kMaxDet),
                std::invalid_argument);
   EXPECT_NO_THROW(Decode(output, 2));
+}
+
+TEST(YoloDetectTest, DecodeAcceptsASpanIntoALargerBuffer) {
+  std::vector<float> output = MakeOutput(2, 3);
+  AddObject(output, 3, 0, {0.3f, 0.8f}, 90, 90, 110, 110);
+  AddObject(output, 3, 2, {0.7f, 0.1f}, 10, 10, 50, 50);
+  std::vector<float> buffer(5, -1.0f);
+  buffer.insert(buffer.end(), output.begin(), output.end());
+  buffer.insert(buffer.end(), 4, -1.0f);
+  const std::vector<deploy::Detection> expected = Decode(output, 2);
+  ASSERT_EQ(expected.size(), 2u);
+  const std::span<const float> view(buffer.data() + 5, output.size());
+  const std::vector<deploy::Detection> detections =
+      deploy::YoloDetect::Decode(view, 2, 3, kIdentity, kImageSize, kConf, kIou, kMaxDet);
+  ASSERT_EQ(detections.size(), expected.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(detections[i].class_index, expected[i].class_index);
+    EXPECT_FLOAT_EQ(detections[i].score, expected[i].score);
+    EXPECT_FLOAT_EQ(detections[i].x1, expected[i].x1);
+    EXPECT_FLOAT_EQ(detections[i].y1, expected[i].y1);
+    EXPECT_FLOAT_EQ(detections[i].x2, expected[i].x2);
+    EXPECT_FLOAT_EQ(detections[i].y2, expected[i].y2);
+  }
+  EXPECT_THROW((void)deploy::YoloDetect::Decode(std::span<const float>(buffer), 2, 3, kIdentity,
+                                                kImageSize, kConf, kIou, kMaxDet),
+               std::invalid_argument);
+  EXPECT_THROW((void)deploy::YoloDetect::Decode(std::span<const float>(), 2, 3, kIdentity,
+                                                kImageSize, kConf, kIou, kMaxDet),
+               std::invalid_argument);
 }
 
 TEST(YoloDetectTest, ToLabelFileWritesNormalizedLinesWithFiveDecimals) {

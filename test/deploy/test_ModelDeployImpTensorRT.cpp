@@ -11,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -73,6 +74,14 @@ std::vector<float> InferFloat(deploy::ModelDeploy& model, const std::vector<floa
                               const std::vector<int64_t>& shape) {
   std::vector<deploy::Tensor> outputs = model.Inference({deploy::MakeTensorView(blob, shape)});
   return deploy::FromTensor<float>(outputs.front());
+}
+
+std::span<const float> InferFloatView(deploy::ModelDeploy& model, const std::vector<float>& blob,
+                                      const std::vector<int64_t>& shape) {
+  const std::vector<deploy::TensorView> views =
+      model.InferViews({deploy::MakeTensorView(blob, shape)});
+  const deploy::TensorView& view = views.front();
+  return {static_cast<const float*>(view.data), deploy::NumElements(view.shape)};
 }
 
 int Top1Index(const std::vector<float>& logits) {
@@ -326,6 +335,70 @@ TEST(ModelDeployImpTensorRTTest, LoadModelFp16KeepsFloatIoAndStaysCloseToFp32) {
   std::cout << "fp16 vs fp32 logits: max abs diff " << max_abs_diff << std::endl;
   EXPECT_LT(max_abs_diff, kFp16LogitTolerance);
   ExpectNear(InferFloat(fp16_model, blob, shape), logits16);
+}
+
+TEST(ModelDeployImpTensorRTTest, InferViewsAliasesThePinnedOutputUntilTheNextCall) {
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+  const deploy::TensorInfo input = ImageInput(*model);
+  const deploy::TensorInfo output = model->OutputInfos().front();
+  const std::vector<float> blob = LoadImageBlob(*model);
+
+  const std::vector<deploy::TensorView> views =
+      model->InferViews({deploy::MakeTensorView(blob, input.shape)});
+  ASSERT_EQ(views.size(), 1u);
+  EXPECT_EQ(views[0].dtype, output.dtype);
+  EXPECT_EQ(views[0].shape, output.shape);
+  ASSERT_NE(views[0].data, nullptr);
+  const auto* view_data = static_cast<const float*>(views[0].data);
+  const std::vector<float> from_view(view_data, view_data + deploy::NumElements(output.shape));
+  ExpectNear(from_view, InferFloat(*model, blob, input.shape), 1e-6f);
+  ExpectValidPrediction(from_view, "InferViews");
+
+  const std::vector<float> zeros(blob.size(), 0.0f);
+  const std::vector<deploy::TensorView> again =
+      model->InferViews({deploy::MakeTensorView(zeros, input.shape)});
+  ASSERT_EQ(again.size(), 1u);
+  EXPECT_EQ(again[0].data, views[0].data);
+  const std::vector<float> from_zeros(static_cast<const float*>(again[0].data),
+                                      static_cast<const float*>(again[0].data) + 1000);
+  ExpectNear(from_zeros, InferFloat(*model, zeros, input.shape), 1e-6f);
+  EXPECT_NE(from_zeros, from_view);
+  ExpectNear(std::vector<float>(view_data, view_data + 1000), from_zeros, 1e-6f);
+
+  const std::vector<float> owned = InferFloat(*model, blob, input.shape);
+  ExpectNear(std::vector<float>(view_data, view_data + 1000), owned, 1e-6f);
+}
+
+TEST(ModelDeployImpTensorRTTest, InferViewsRejectsBadInputsLikeInference) {
+  auto model = GetOrLoadModel();
+  if (!model) {
+    GTEST_SKIP() << kSkipMessage;
+  }
+  const std::vector<float> blob = LoadImageBlob(*model);
+  const deploy::TensorInfo input = ImageInput(*model);
+  std::string message =
+      CatchRuntimeError([&] { (void)model->InferViews(std::vector<deploy::TensorView>{}); });
+  EXPECT_NE(message.find("InferViews: input count mismatch"), std::string::npos);
+  const deploy::TensorView null_view{deploy::DType::kF32, input.shape, nullptr};
+  message = CatchRuntimeError(
+      [&] { (void)model->InferViews(std::vector<deploy::TensorView>{null_view}); });
+  EXPECT_NE(message.find("InferViews: input \"" + input.name + "\" has null data"),
+            std::string::npos);
+  const deploy::TensorView wrong_shape{
+      deploy::DType::kF32, {1, 3 * kTargetH * kTargetW}, blob.data()};
+  message = CatchRuntimeError(
+      [&] { (void)model->InferViews(std::vector<deploy::TensorView>{wrong_shape}); });
+  EXPECT_NE(message.find("InferViews: input \"" + input.name + "\" shape mismatch"),
+            std::string::npos);
+  const deploy::TensorView wrong_dtype{deploy::DType::kF16, input.shape, blob.data()};
+  message = CatchRuntimeError(
+      [&] { (void)model->InferViews(std::vector<deploy::TensorView>{wrong_dtype}); });
+  EXPECT_NE(message.find("InferViews: input \"" + input.name + "\" dtype mismatch"),
+            std::string::npos);
+  EXPECT_NO_THROW((void)InferFloatView(*model, blob, input.shape));
 }
 
 TEST(ModelDeployImpTensorRTTest, InputInfosMatchEngineInput) {

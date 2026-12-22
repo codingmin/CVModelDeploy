@@ -27,6 +27,7 @@ class ModelDeployImpBase {
   virtual std::vector<TensorInfo> OutputInfos() const = 0;
 
   virtual std::vector<Tensor> Inference(std::vector<TensorView> inputs) = 0;
+  virtual std::vector<TensorView> InferViews(std::vector<TensorView> inputs) = 0;
 };
 
 }

@@ -99,7 +99,7 @@ std::unique_ptr<ResultBase> YoloV8::RunFrame(FrameBase& frame) {
   if (typed == nullptr) {
     throw std::invalid_argument("YoloV8::RunFrame: expected YoloV8Frame");
   }
-  const std::vector<float> output = InferFloat(m_model, typed->blob, m_input_shape);
+  const std::span<const float> output = InferFloatSpan(m_model, typed->blob, m_input_shape);
   auto result = std::make_unique<YoloV8Result>();
   result->source_id = typed->source_id;
   result->detections =

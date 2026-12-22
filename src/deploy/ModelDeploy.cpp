@@ -32,4 +32,8 @@ std::vector<Tensor> ModelDeploy::Inference(std::vector<TensorView> inputs) {
   return m_impl->Inference(std::move(inputs));
 }
 
+std::vector<TensorView> ModelDeploy::InferViews(std::vector<TensorView> inputs) {
+  return m_impl->InferViews(std::move(inputs));
+}
+
 }

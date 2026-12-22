@@ -41,6 +41,9 @@ class ModelDeploy {
   std::vector<TensorInfo> InputInfos() const;
   std::vector<TensorInfo> OutputInfos() const;
   std::vector<Tensor> Inference(std::vector<TensorView> inputs);
+  // Output views alias the model's pinned host buffers and stay valid until the next
+  // Inference / InferViews call on this object.
+  std::vector<TensorView> InferViews(std::vector<TensorView> inputs);
 
  private:
   std::unique_ptr<ModelDeployImpBase> m_impl;
